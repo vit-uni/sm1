@@ -13,19 +13,19 @@ void led_init(void)
     /* 配置 LEDC 定时器 */
     ledc_timer_config_t timer_cfg = {
         .duty_resolution = LED_PWM_RES,
-        .freq_hz         = LED_PWM_FREQ,
-        .speed_mode      = LEDC_LOW_SPEED_MODE,
-        .timer_num       = LEDC_TIMER,
+        .freq_hz = LED_PWM_FREQ,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .timer_num = LEDC_TIMER,
     };
     ledc_timer_config(&timer_cfg);
 
     /* 配置 LEDC 通道 */
     ledc_channel_config_t ch_cfg = {
-        .channel    = LEDC_CHANNEL,
-        .duty       = 0,
-        .gpio_num   = LED_GPIO_PIN,
+        .channel = LEDC_CHANNEL,
+        .duty = 0,
+        .gpio_num = LED_GPIO_PIN,
         .speed_mode = LEDC_LOW_SPEED_MODE,
-        .timer_sel  = LEDC_TIMER,
+        .timer_sel = LEDC_TIMER,
     };
     ledc_channel_config(&ch_cfg);
 
@@ -44,7 +44,8 @@ void led_off(void)
 
 void led_set_brightness(uint8_t duty_percent)
 {
-    if (duty_percent > 100) duty_percent = 100;
+    if (duty_percent > 100)
+        duty_percent = 100;
     uint32_t duty = (duty_percent * 255) / 100;
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL, duty);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL);

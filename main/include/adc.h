@@ -10,13 +10,14 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-void adc_init(void);
-float adc_get_current_a(void);
-bool adc_is_load_detected(void);
-int adc_get_raw(void);
+    void adc_init(void);
+    float adc_get_current_a(void);
+    bool adc_is_load_detected(void);
+    int adc_get_raw(void);
 
 #ifdef __cplusplus
 }

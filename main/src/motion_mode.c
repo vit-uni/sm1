@@ -38,7 +38,8 @@ extern uint16_t current_conn_handle;
 /*==============================================================================
  * 辅助函数
  *============================================================================*/
-static const char *get_speed_name(uint16_t speed) {
+static const char *get_speed_name(uint16_t speed)
+{
     if (speed == SPEED_LOW)
         return "LOW";
     if (speed == SPEED_MID)
@@ -50,7 +51,8 @@ static const char *get_speed_name(uint16_t speed) {
 
 static bool is_valid_speed(uint16_t speed) { return (speed == SPEED_LOW || speed == SPEED_MID || speed == SPEED_HIGH); }
 
-static uint16_t get_valid_speed(uint16_t speed, uint16_t default_speed) {
+static uint16_t get_valid_speed(uint16_t speed, uint16_t default_speed)
+{
     if (speed == 0)
         return default_speed;
     if (is_valid_speed(speed))
@@ -359,18 +361,20 @@ static const mode_step_t steps_volleyball[15] = {
 const motion_mode_t mode_volleyball = {16, "VOLLEYBALL", steps_volleyball, 15};
 
 // ===== 模式列表 =====
-static const motion_mode_t *all_modes[] = {&mode_running,        &mode_standing,      &mode_climbing,
-                                           &mode_sitting,        &mode_back_training, &mode_leg_training,
-                                           &mode_glute_training, &mode_cycling,       &mode_butterfly,
-                                           &mode_breaststroke,   &mode_backstroke,    &mode_freestyle,
-                                           &mode_tennis,         &mode_golf,          &mode_table_tennis,
-                                           &mode_skiing,         &mode_volleyball,    NULL};
+static const motion_mode_t *all_modes[] = {&mode_running, &mode_standing, &mode_climbing,
+                                           &mode_sitting, &mode_back_training, &mode_leg_training,
+                                           &mode_glute_training, &mode_cycling, &mode_butterfly,
+                                           &mode_breaststroke, &mode_backstroke, &mode_freestyle,
+                                           &mode_tennis, &mode_golf, &mode_table_tennis,
+                                           &mode_skiing, &mode_volleyball, NULL};
 
 /*==============================================================================
  * 核心函数: 霍尔控制单次运动
  *============================================================================*/
-static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_t speed, uint32_t timeout_ms) {
-    if (target_pulses == 0) {
+static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_t speed, uint32_t timeout_ms)
+{
+    if (target_pulses == 0)
+    {
         ESP_LOGW(TAG, "target_pulses = 0, skip");
         return true;
     }
@@ -387,19 +391,22 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
     bool target_reached = false;
     bool timeout_triggered = false;
 
-    while (1) {
+    while (1)
+    {
         esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(5));
 
         // 检查是否被停止
-        if (!is_running) {
+        if (!is_running)
+        {
             motor_stop();
             return false;
         }
 
         // 检查霍尔计数
         uint32_t current_pulses = sensor_get_count();
-        if (current_pulses >= target_pulses) {
+        if (current_pulses >= target_pulses)
+        {
             target_reached = true;
             ESP_LOGI(TAG, "✅ Hall target reached: %lu pulses", current_pulses);
             break;
@@ -407,7 +414,8 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
 
         // 检查超时
         uint32_t elapsed = (esp_timer_get_time() / 1000) - start_time;
-        if (elapsed >= timeout_ms) {
+        if (elapsed >= timeout_ms)
+        {
             timeout_triggered = true;
             ESP_LOGW(TAG, "⚠️ Timeout! %lu/%lu pulses, %lu ms", current_pulses, target_pulses, elapsed);
             break;
@@ -418,10 +426,13 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
     motor_stop();
     vTaskDelay(pdMS_TO_TICKS(100));
 
-    if (target_reached) {
+    if (target_reached)
+    {
         ESP_LOGI(TAG, "✅ Completed by Hall count");
         return true;
-    } else if (timeout_triggered) {
+    }
+    else if (timeout_triggered)
+    {
         ESP_LOGI(TAG, "⚠️ Completed by timeout (Hall may be faulty)");
         return true;
     }
@@ -431,24 +442,28 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
 /*==============================================================================
  * 核心函数: 等待负载检测
  *============================================================================*/
-static bool wait_for_load_detection(uint16_t speed) {
+static bool wait_for_load_detection(uint16_t speed)
+{
     ESP_LOGI(TAG, "Waiting for load (current > %.2fA)...", CURRENT_THRESHOLD_A);
 
     // 先正向低速转动
     motor_smooth_switch(MOTOR_FORWARD, speed, 6);
     uint32_t start_time = esp_timer_get_time() / 1000;
 
-    while (1) {
+    while (1)
+    {
         esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(50));
 
-        if (!is_running) {
+        if (!is_running)
+        {
             motor_stop();
             return false;
         }
 
         // 检测电流
-        if (adc_is_load_detected()) {
+        if (adc_is_load_detected())
+        {
             motor_stop();
             vTaskDelay(pdMS_TO_TICKS(200));
             ESP_LOGI(TAG, "✅ Load detected! Current > %.2fA", CURRENT_THRESHOLD_A);
@@ -457,7 +472,8 @@ static bool wait_for_load_detection(uint16_t speed) {
 
         // 超时保护: 5秒
         uint32_t elapsed = (esp_timer_get_time() / 1000) - start_time;
-        if (elapsed >= 5000) {
+        if (elapsed >= 5000)
+        {
             motor_stop();
             ESP_LOGW(TAG, "⚠️ Load detection timeout, continuing");
             return true;
@@ -468,8 +484,10 @@ static bool wait_for_load_detection(uint16_t speed) {
 /*==============================================================================
  * 核心函数: 执行单个步骤 (霍尔控制 + 电流检测 + 超时保护)
  *============================================================================*/
-static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed) {
-    if (!step || !is_running) {
+static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed)
+{
+    if (!step || !is_running)
+    {
         return;
     }
 
@@ -484,7 +502,8 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed) {
     ESP_LOGI(TAG, "========================================");
 
     // 1. 等待负载检测 (电流 > 0.1A)
-    if (!wait_for_load_detection(speed)) {
+    if (!wait_for_load_detection(speed))
+    {
         return;
     }
 
@@ -498,12 +517,14 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed) {
     send_motion_status(current_conn_handle, start_msg);
 
     // 3. 循环: A ↔ B (霍尔控制)
-    while (is_running) {
+    while (is_running)
+    {
         esp_task_wdt_reset();
 
         // 检查步骤总时间是否到了
         uint32_t elapsed = (esp_timer_get_time() / 1000) - step_start_time;
-        if (elapsed >= (step->duration_sec * 1000)) {
+        if (elapsed >= (step->duration_sec * 1000))
+        {
             ESP_LOGI(TAG, "⏰ Step duration completed");
             break;
         }
@@ -513,7 +534,8 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed) {
         bool is_forward = go_to_a;
 
         // 执行单次运动 (霍尔达标 OR 超时)
-        if (!move_once_with_hall(is_forward, target, speed, timeout_ms)) {
+        if (!move_once_with_hall(is_forward, target, speed, timeout_ms))
+        {
             break;
         }
 
@@ -532,7 +554,8 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed) {
 /*==============================================================================
  * 单步任务
  *============================================================================*/
-static void step_task(void *arg) {
+static void step_task(void *arg)
+{
     esp_task_wdt_add(NULL);
 
     uint16_t *params = (uint16_t *)arg;
@@ -540,7 +563,8 @@ static void step_task(void *arg) {
     uint16_t speed = params[1];
 
     const motion_mode_t *mode = current_mode;
-    if (!mode) {
+    if (!mode)
+    {
         ESP_LOGE(TAG, "current_mode is NULL");
         vPortFree(arg);
         esp_task_wdt_delete(NULL);
@@ -570,7 +594,8 @@ static void step_task(void *arg) {
 /*==============================================================================
  * 完整模式任务 (依次执行所有步骤)
  *============================================================================*/
-static void full_mode_task(void *arg) {
+static void full_mode_task(void *arg)
+{
     esp_task_wdt_add(NULL);
 
     uint16_t *params = (uint16_t *)arg;
@@ -578,7 +603,8 @@ static void full_mode_task(void *arg) {
 
     // 重新获取模式
     const motion_mode_t *mode = current_mode;
-    if (!mode) {
+    if (!mode)
+    {
         ESP_LOGE(TAG, "current_mode is NULL");
         vPortFree(arg);
         esp_task_wdt_delete(NULL);
@@ -589,8 +615,10 @@ static void full_mode_task(void *arg) {
     ESP_LOGI(TAG, "=== [%s] Full Mode Start ===", mode->name);
     ESP_LOGI(TAG, "Total steps: %d, Speed: %s(%d)", mode->step_count, get_speed_name(speed), speed);
 
-    for (int i = 0; i < mode->step_count && i < 16; i++) {
-        if (!is_running) {
+    for (int i = 0; i < mode->step_count && i < 16; i++)
+    {
+        if (!is_running)
+        {
             ESP_LOGI(TAG, "Stopped by user at step %d", i + 1);
             break;
         }
@@ -601,30 +629,37 @@ static void full_mode_task(void *arg) {
 
         do_reciprocating_motion(step, speed);
 
-        if (!is_running) {
+        if (!is_running)
+        {
             ESP_LOGI(TAG, "Stopped by user at step %d", i + 1);
             break;
         }
 
-        if (is_running && i < mode->step_count - 1) {
+        if (is_running && i < mode->step_count - 1)
+        {
             ESP_LOGI(TAG, "Pausing before next step...");
             motor_stop();
-            for (int j = 0; j < 1; j++) {
+            for (int j = 0; j < 1; j++)
+            {
                 if (!is_running)
                     break;
                 esp_task_wdt_reset();
                 vTaskDelay(pdMS_TO_TICKS(1000));
             }
-            if (!is_running) {
+            if (!is_running)
+            {
                 ESP_LOGI(TAG, "Stopped during delay");
                 break;
             }
         }
     }
 
-    if (is_running) {
+    if (is_running)
+    {
         ESP_LOGI(TAG, "=== [%s] All Steps Completed! ===", mode->name);
-    } else {
+    }
+    else
+    {
         ESP_LOGI(TAG, "=== [%s] Stopped by user ===", mode->name);
     }
 
@@ -642,28 +677,35 @@ static void full_mode_task(void *arg) {
  * 公共函数
  *============================================================================*/
 
-const motion_mode_t *motion_mode_get(uint8_t mode_id) {
-    for (int i = 0; all_modes[i] != NULL; i++) {
-        if (all_modes[i]->mode_id == mode_id) {
+const motion_mode_t *motion_mode_get(uint8_t mode_id)
+{
+    for (int i = 0; all_modes[i] != NULL; i++)
+    {
+        if (all_modes[i]->mode_id == mode_id)
+        {
             return all_modes[i];
         }
     }
     return NULL;
 }
 
-bool motion_mode_start_step(uint8_t mode_id, uint8_t step_index, uint16_t speed) {
+bool motion_mode_start_step(uint8_t mode_id, uint8_t step_index, uint16_t speed)
+{
     const motion_mode_t *mode = motion_mode_get(mode_id);
-    if (!mode) {
+    if (!mode)
+    {
         ESP_LOGE(TAG, "Mode %d not found", mode_id);
         return false;
     }
 
-    if (step_index >= mode->step_count) {
+    if (step_index >= mode->step_count)
+    {
         ESP_LOGE(TAG, "Step %d out of range (max %d)", step_index, mode->step_count - 1);
         return false;
     }
 
-    if (is_running) {
+    if (is_running)
+    {
         ESP_LOGW(TAG, "Already running");
         return false;
     }
@@ -673,7 +715,8 @@ bool motion_mode_start_step(uint8_t mode_id, uint8_t step_index, uint16_t speed)
     is_running = true;
 
     uint16_t *params = (uint16_t *)pvPortMalloc(4);
-    if (!params) {
+    if (!params)
+    {
         ESP_LOGE(TAG, "Memory alloc failed");
         is_running = false;
         current_mode = NULL;
@@ -686,7 +729,8 @@ bool motion_mode_start_step(uint8_t mode_id, uint8_t step_index, uint16_t speed)
     snprintf(task_name, sizeof(task_name), "M%dS%d", mode_id, step_index + 1);
 
     BaseType_t rc = xTaskCreate(step_task, task_name, 8192, params, 3, &motion_task_handle);
-    if (rc != pdPASS) {
+    if (rc != pdPASS)
+    {
         ESP_LOGE(TAG, "Task create failed");
         is_running = false;
         current_mode = NULL;
@@ -697,19 +741,23 @@ bool motion_mode_start_step(uint8_t mode_id, uint8_t step_index, uint16_t speed)
     return true;
 }
 
-bool motion_mode_start_full(uint8_t mode_id, uint16_t speed) {
+bool motion_mode_start_full(uint8_t mode_id, uint16_t speed)
+{
     const motion_mode_t *mode = motion_mode_get(mode_id);
-    if (!mode) {
+    if (!mode)
+    {
         ESP_LOGE(TAG, "Mode %d not found", mode_id);
         return false;
     }
 
-    if (is_running) {
+    if (is_running)
+    {
         ESP_LOGW(TAG, "Already running");
         return false;
     }
 
-    if (speed == 0) {
+    if (speed == 0)
+    {
         speed = mode->steps[0].default_speed;
     }
     speed = get_valid_speed(speed, mode->steps[0].default_speed);
@@ -718,7 +766,8 @@ bool motion_mode_start_full(uint8_t mode_id, uint16_t speed) {
     is_running = true;
 
     uint16_t *params = (uint16_t *)pvPortMalloc(sizeof(uint16_t));
-    if (!params) {
+    if (!params)
+    {
         ESP_LOGE(TAG, "Memory alloc failed");
         is_running = false;
         current_mode = NULL;
@@ -730,7 +779,8 @@ bool motion_mode_start_full(uint8_t mode_id, uint16_t speed) {
     snprintf(task_name, sizeof(task_name), "M%dFull", mode_id);
 
     BaseType_t rc = xTaskCreate(full_mode_task, task_name, 8192, params, 3, &motion_task_handle);
-    if (rc != pdPASS) {
+    if (rc != pdPASS)
+    {
         ESP_LOGE(TAG, "Task create failed");
         is_running = false;
         current_mode = NULL;
@@ -741,8 +791,10 @@ bool motion_mode_start_full(uint8_t mode_id, uint16_t speed) {
     return true;
 }
 
-void motion_mode_stop(void) {
-    if (!is_running) {
+void motion_mode_stop(void)
+{
+    if (!is_running)
+    {
         ESP_LOGW(TAG, "Not running");
         return;
     }
@@ -752,7 +804,8 @@ void motion_mode_stop(void) {
     is_running = false;
     motor_stop();
 
-    if (motion_task_handle != NULL) {
+    if (motion_task_handle != NULL)
+    {
         vTaskDelay(pdMS_TO_TICKS(100));
         motion_task_handle = NULL;
     }
@@ -763,14 +816,16 @@ bool motion_mode_is_active(void) { return is_running; }
 
 const char *motion_mode_get_current_name(void) { return current_mode ? current_mode->name : "None"; }
 
-uint8_t motion_mode_get_count(void) {
+uint8_t motion_mode_get_count(void)
+{
     uint8_t count = 0;
     while (all_modes[count] != NULL)
         count++;
     return count;
 }
 
-const char *motion_mode_get_name(uint16_t mode_id) {
+const char *motion_mode_get_name(uint16_t mode_id)
+{
     const motion_mode_t *mode = motion_mode_get(mode_id);
     return mode ? mode->name : "Unknown";
 }
@@ -779,23 +834,28 @@ const char *motion_mode_get_name(uint16_t mode_id) {
  * BLE配置接口
  *============================================================================*/
 
-bool motion_mode_set_config(uint8_t mode_id, uint8_t step_index, uint16_t speed) {
-    if (is_running) {
+bool motion_mode_set_config(uint8_t mode_id, uint8_t step_index, uint16_t speed)
+{
+    if (is_running)
+    {
         motion_mode_stop();
     }
 
     const motion_mode_t *mode = motion_mode_get(mode_id);
-    if (!mode) {
+    if (!mode)
+    {
         ESP_LOGE(TAG, "Mode %d not found", mode_id);
         return false;
     }
 
-    if (step_index != 255 && step_index >= mode->step_count) {
+    if (step_index != 255 && step_index >= mode->step_count)
+    {
         ESP_LOGE(TAG, "Step %d out of range (max %d)", step_index, mode->step_count - 1);
         return false;
     }
 
-    if (!is_valid_speed(speed)) {
+    if (!is_valid_speed(speed))
+    {
         ESP_LOGW(TAG, "Invalid speed: %d, using MID", speed);
         speed = SPEED_MID;
     }
@@ -811,13 +871,16 @@ bool motion_mode_set_config(uint8_t mode_id, uint8_t step_index, uint16_t speed)
     return true;
 }
 
-bool motion_mode_start_configured(void) {
-    if (!current_config.is_configured) {
+bool motion_mode_start_configured(void)
+{
+    if (!current_config.is_configured)
+    {
         ESP_LOGE(TAG, "No config! Use motion_mode_set_config first");
         return false;
     }
 
-    if (is_running) {
+    if (is_running)
+    {
         ESP_LOGW(TAG, "Already running");
         return false;
     }
@@ -829,37 +892,46 @@ bool motion_mode_start_configured(void) {
     ESP_LOGI(TAG, "Starting configured: Mode=%d, Step=%d, Speed=%s(%d)", mode_id,
              step_index == 255 ? 0 : step_index + 1, get_speed_name(speed), speed);
 
-    if (step_index == 255) {
+    if (step_index == 255)
+    {
         return motion_mode_start_full(mode_id, speed);
-    } else {
+    }
+    else
+    {
         return motion_mode_start_step(mode_id, step_index, speed);
     }
 }
 
 const motion_config_t *motion_mode_get_config(void) { return &current_config; }
 
-void motion_mode_clear_config(void) {
+void motion_mode_clear_config(void)
+{
     current_config.is_configured = false;
     ESP_LOGI(TAG, "Config cleared");
 }
 
-uint8_t motion_mode_get_step_count(uint8_t mode_id) {
+uint8_t motion_mode_get_step_count(uint8_t mode_id)
+{
     const motion_mode_t *mode = motion_mode_get(mode_id);
     return mode ? mode->step_count : 0;
 }
 
-bool motion_mode_set_running_speed(uint16_t speed) {
-    if (!motor_is_running()) {
+bool motion_mode_set_running_speed(uint16_t speed)
+{
+    if (!motor_is_running())
+    {
         ESP_LOGW(TAG, "Motor not running, cannot change speed");
         return false;
     }
 
-    if (!is_valid_speed(speed)) {
+    if (!is_valid_speed(speed))
+    {
         ESP_LOGW(TAG, "Invalid speed: %d", speed);
         return false;
     }
 
-    if (speed == current_running_speed) {
+    if (speed == current_running_speed)
+    {
         ESP_LOGI(TAG, "Speed already %s(%d)", get_speed_name(speed), speed);
         return true;
     }
@@ -871,7 +943,8 @@ bool motion_mode_set_running_speed(uint16_t speed) {
     return true;
 }
 
-void motion_mode_set_current_speed(uint16_t speed) {
+void motion_mode_set_current_speed(uint16_t speed)
+{
     current_running_speed = speed;
     ESP_LOGI(TAG, "Current speed set to: %s(%d)", get_speed_name(speed), speed);
 }
