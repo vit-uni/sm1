@@ -235,17 +235,19 @@ void adv_init(void)
 int gap_init(void)
 {
     int rc = 0;
-    char name[32];
-    uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_BT);
-    snprintf(name, sizeof(name), "WEIRUI%02X%02X", mac[4], mac[5]);
-    ESP_LOGI(TAG, "Device name: %s", name);
+    uint8_t own_addr[6];
+    esp_read_mac(own_addr, ESP_MAC_BT);
+
+    /* 2. 生成设备名 LENG + MAC 后两位 */
+    char device_name[16];
+    snprintf(device_name, sizeof(device_name), "LENG%02X%02X", own_addr[4], own_addr[5]);
+    ESP_LOGI(TAG, "Device name: %s", device_name);
     ble_svc_gap_init();
 
-    rc = ble_svc_gap_device_name_set(name);
+    rc = ble_svc_gap_device_name_set(device_name);
     if (rc != 0)
     {
-        ESP_LOGE(TAG, "failed to set device name to %s, error code: %d", name, rc);
+        ESP_LOGE(TAG, "failed to set device name to %s, error code: %d", device_name, rc);
         return rc;
     }
     return rc;

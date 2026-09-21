@@ -4,11 +4,13 @@
  */
 
 #include "gatt_svc.h"
+#include "adc.h"
 #include "common.h"
-#include "motion_mode.h"
-#include "motor.h"
 #include "driver/ledc.h"
 #include "esp_timer.h"
+#include "motion_mode.h"
+#include "motor.h"
+#include "test.h" // ⭐ 新增：TEST 模块
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,16 +64,23 @@ extern volatile bool motor_abort_ramp;
 #define CMD_MOTOR_TEST_MID 0x02F1
 #define CMD_MOTOR_TEST_HIGH 0x02F2
 
+// ⭐ TEST 模式命令
+#define CMD_TEST_CONFIG 0x0301 // 配置为 TEST 模式
+#define CMD_TEST_START 0x0302  // 启动 TEST（独立命令，不与现有 CMD_START 冲突）
+#define CMD_TEST_STOP 0x0303   // 停止 TEST
+
+/*==============================================================================
+ * ⭐ TEST 模式状态
+ *============================================================================*/
+static bool test_mode_configured = false; // 是否配置为 TEST 模式
+
 /*==============================================================================
  * 私有函数声明
  *============================================================================*/
-static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                          struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int notify_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                             struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int notify_chr_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static uint8_t calc_checksum(uint8_t *data, uint16_t len);
-static void send_response(uint16_t conn_handle, uint16_t cmd,
-                          uint8_t *content, uint8_t content_len);
+static void send_response(uint16_t conn_handle, uint16_t cmd, uint8_t *content, uint8_t content_len);
 static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len);
 static void handle_start(uint16_t conn_handle);
 static void handle_stop(uint16_t conn_handle);
@@ -79,6 +88,11 @@ static void handle_get_config(uint16_t conn_handle);
 static void handle_clear_config(uint16_t conn_handle);
 static void handle_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len);
 static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t len);
+
+/* ⭐ TEST 模式处理函数 */
+static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len);
+static void handle_test_start(uint16_t conn_handle);
+static void handle_test_stop(uint16_t conn_handle);
 
 /*==============================================================================
  * GATT 服务定义
@@ -96,24 +110,24 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = &custom_svc_uuid.u,
-        .characteristics = (struct ble_gatt_chr_def[]){
-            {.uuid = &cmd_chr_uuid.u,
-             .access_cb = cmd_chr_access,
-             .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
-             .val_handle = &cmd_chr_val_handle},
-            {.uuid = &notify_chr_uuid.u,
-             .access_cb = notify_chr_access,
-             .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
-             .val_handle = &notify_chr_val_handle,
-             .descriptors = (struct ble_gatt_dsc_def[]){
-                 {
-                     .uuid = BLE_UUID16_DECLARE(0x2902),
-                     .att_flags = BLE_ATT_F_READ | BLE_ATT_F_WRITE,
-                     .access_cb = notify_chr_access,
-                 },
-                 {0},
-             }},
-            {0}},
+        .characteristics = (struct ble_gatt_chr_def[]){{.uuid = &cmd_chr_uuid.u,
+                                                        .access_cb = cmd_chr_access,
+                                                        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+                                                        .val_handle = &cmd_chr_val_handle},
+                                                       {.uuid = &notify_chr_uuid.u,
+                                                        .access_cb = notify_chr_access,
+                                                        .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                                                        .val_handle = &notify_chr_val_handle,
+                                                        .descriptors =
+                                                            (struct ble_gatt_dsc_def[]){
+                                                                {
+                                                                    .uuid = BLE_UUID16_DECLARE(0x2902),
+                                                                    .att_flags = BLE_ATT_F_READ | BLE_ATT_F_WRITE,
+                                                                    .access_cb = notify_chr_access,
+                                                                },
+                                                                {0},
+                                                            }},
+                                                       {0}},
     },
     {0},
 };
@@ -132,8 +146,7 @@ static uint8_t calc_checksum(uint8_t *data, uint16_t len)
     return (uint8_t)(256 - (checksum % 256));
 }
 
-static void send_response(uint16_t conn_handle, uint16_t cmd,
-                          uint8_t *content, uint8_t content_len)
+static void send_response(uint16_t conn_handle, uint16_t cmd, uint8_t *content, uint8_t content_len)
 {
     uint8_t frame[256];
     uint16_t idx = 0;
@@ -169,10 +182,41 @@ static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 {
     ESP_LOGI(TAG, "handle_set_config: len=%d", len);
 
+    /* ⭐⭐⭐ 1. 无论电机处于什么状态，立即停止 */
+    ESP_LOGW(TAG, "Config received, stopping all motion immediately...");
+
+    /* 停止 TEST 模式（如果正在运行） */
+    if (test_ab_is_running())
+    {
+        test_ab_stop();
+    }
+
+    /* 停止运动模式（如果正在运行） */
+    if (motion_mode_is_active())
+    {
+        motion_mode_stop();
+    }
+
+    /* ⭐ 强制停止电机（PWM=0） */
+    motor_stop();
+
+    /* ⭐ 清除 TEST 配置（互斥） */
+    test_ab_clear_config();
+
+    /* ⭐ 清除运动模式配置（旧配置） */
+    motion_mode_clear_config();
+
+    /* 等待电机完全停止 */
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    ESP_LOGI(TAG, "All motion stopped, old config cleared");
+
+    /* ⭐⭐⭐ 2. 解析新配置 */
     if (len < 3)
     {
         uint8_t resp[] = {0x00, 0x00, 0x00, 0x00};
         send_response(conn_handle, CMD_SET_CONFIG, resp, sizeof(resp));
+        ESP_LOGW(TAG, "Config failed: invalid length");
         return;
     }
 
@@ -211,8 +255,7 @@ static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 
     if (success)
     {
-        ESP_LOGI(TAG, "Config OK: Mode=%d, Step=%d, Speed=%d",
-                 mode_id, step_id, speed);
+        ESP_LOGI(TAG, "Config OK: Mode=%d, Step=%d, Speed=%d", mode_id, step_id, speed);
     }
     else
     {
@@ -223,6 +266,41 @@ static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 static void handle_start(uint16_t conn_handle)
 {
     uint8_t resp[2];
+
+    /* ⭐ 1. 优先检查 TEST 模式是否已配置 */
+    if (test_ab_is_configured())
+    {
+        ESP_LOGI(TAG, "Starting TEST_AB mode via CMD_START");
+
+        if (test_ab_is_running())
+        {
+            resp[0] = 0x00;
+            resp[1] = 0x02;
+            send_response(conn_handle, CMD_START, resp, sizeof(resp));
+            ESP_LOGW(TAG, "TEST start failed: already running");
+            return;
+        }
+
+        motor_abort_ramp = false;
+
+        if (test_ab_start())
+        {
+            resp[0] = 0x01;
+            resp[1] = 0x00;
+            send_response(conn_handle, CMD_START, resp, sizeof(resp));
+            ESP_LOGI(TAG, "TEST started via CMD_START");
+        }
+        else
+        {
+            resp[0] = 0x00;
+            resp[1] = 0x03;
+            send_response(conn_handle, CMD_START, resp, sizeof(resp));
+            ESP_LOGE(TAG, "TEST start failed");
+        }
+        return;
+    }
+
+    /* ⭐ 2. 否则走运动模式 */
     const motion_config_t *cfg = motion_mode_get_config();
 
     if (!cfg->is_configured)
@@ -260,12 +338,18 @@ static void handle_start(uint16_t conn_handle)
         ESP_LOGE(TAG, "Start failed");
     }
 }
-
 static void handle_stop(uint16_t conn_handle)
 {
+
+    // 停止 TEST 模式（如果正在运行）
+    if (test_ab_is_running())
+    {
+        test_ab_stop();
+    }
+
     motion_mode_stop();
     motor_stop();
-    motor_abort_ramp = false;
+    // motor_abort_ramp = false;
 
     uint8_t resp[1] = {0x01};
     send_response(conn_handle, CMD_STOP, resp, sizeof(resp));
@@ -341,46 +425,171 @@ static void handle_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len)
 
     ESP_LOGI(TAG, "Set speed: %s (%d)", speed_name, actual_speed);
 
+    /* ⭐ 1. 更新运动模式当前速度 */
     motion_mode_set_current_speed(actual_speed);
 
-    /* 如果运动模式没有运行，直接控制电机 */
-    if (!motion_mode_is_active())
+    /* ⭐ 2. TEST 模式在运行 */
+    if (test_ab_is_running())
     {
-        uint32_t actual_duty = ledc_get_duty(PWM_SPEED_MODE, PWM_CHANNEL);
-
-        if (actual_duty > 0)
-        {
-            motor_direction_t dir;
-            uint16_t current_speed;
-            motor_get_status(&dir, &current_speed);
-
-            motor_smooth_switch(dir, actual_speed, 2);
-            motion_mode_set_current_speed(actual_speed);
-
-            resp[0] = 0x01;
-            resp[1] = 0x00;
-            send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
-            ESP_LOGI(TAG, "Direct speed changed to: %s (%d)", speed_name, actual_speed);
-            return;
-        }
+        test_ab_set_speed(actual_speed);
+        resp[0] = 0x01;
+        resp[1] = 0x00;
+        send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
+        ESP_LOGI(TAG, "TEST speed changed to: %s (%d)", speed_name, actual_speed);
+        return;
     }
 
-    /* 运动模式在运行，走运动模式速度切换 */
-    bool success = motion_mode_set_running_speed(actual_speed);
+    /* ⭐ 3. 运动模式在运行 */
+    if (motion_mode_is_active())
+    {
+        bool success = motion_mode_set_running_speed(actual_speed);
+        if (success)
+        {
+            resp[0] = 0x01;
+            resp[1] = 0x00;
+            ESP_LOGI(TAG, "Motion mode speed changed to: %s (%d)", speed_name, actual_speed);
+        }
+        else
+        {
+            resp[0] = 0x00;
+            resp[1] = 0x03;
+            ESP_LOGW(TAG, "Speed change failed");
+        }
+        send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
+        return;
+    }
 
-    if (success)
+    /* ⭐ 4. 手动模式（电机正在转），直接切换速度 */
+    if (motor_is_running())
+    {
+        motor_set_speed_direct(actual_speed);
+        motion_mode_set_current_speed(actual_speed);
+
+        resp[0] = 0x01;
+        resp[1] = 0x00;
+        send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
+        ESP_LOGI(TAG, "Manual speed changed directly to: %s (%d)", speed_name, actual_speed);
+        return;
+    }
+
+    /* ⭐ 5. 电机停止，只记录速度 */
+    resp[0] = 0x01;
+    resp[1] = 0x00;
+    send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
+    ESP_LOGI(TAG, "Speed recorded (motor stopped): %s (%d)", speed_name, actual_speed);
+}
+
+/*==============================================================================
+ * ⭐ TEST 模式命令处理
+ *============================================================================*/
+
+/**
+ * @brief 处理 TEST 模式配置命令
+ * @note 数据格式: data[0] = speed_low_byte, data[1] = speed_high_byte (可选)
+ *       如果 len < 2，使用默认速度 TEST_AB_DEFAULT_SPEED
+ */
+
+static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    ESP_LOGI(TAG, "handle_test_config: len=%d", len);
+
+    /* ⭐⭐⭐ 1. 无论电机处于什么状态，立即停止 */
+    ESP_LOGW(TAG, "TEST config received, stopping all motion immediately...");
+
+    if (test_ab_is_running())
+    {
+        test_ab_stop();
+    }
+
+    if (motion_mode_is_active())
+    {
+        motion_mode_stop();
+    }
+
+    motor_stop();
+
+    /* ⭐ 清除配置（互斥） */
+    test_ab_clear_config();
+    motion_mode_clear_config();
+
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    ESP_LOGI(TAG, "All motion stopped, old config cleared");
+
+    /* ⭐⭐⭐ 2. 解析新配置 */
+    uint16_t speed = TEST_AB_DEFAULT_SPEED;
+
+    if (len >= 2)
+    {
+        speed = (data[0] << 8) | data[1];
+        ESP_LOGI(TAG, "Speed from data: %d", speed);
+    }
+
+    test_ab_configure(speed);
+    test_mode_configured = true;
+
+    uint8_t resp[3];
+    resp[0] = 0x01;
+    resp[1] = (speed >> 8) & 0xFF;
+    resp[2] = speed & 0xFF;
+
+    send_response(conn_handle, CMD_TEST_CONFIG, resp, sizeof(resp));
+    ESP_LOGI(TAG, "TEST mode configured, speed=%d", speed);
+}
+/**
+ * @brief 处理 TEST 模式启动命令
+ */
+static void handle_test_start(uint16_t conn_handle)
+{
+    uint8_t resp[2];
+
+    if (!test_mode_configured)
+    {
+        resp[0] = 0x00;
+        resp[1] = 0x01; // 错误：未配置
+        send_response(conn_handle, CMD_TEST_START, resp, sizeof(resp));
+        ESP_LOGW(TAG, "TEST start failed: not configured");
+        return;
+    }
+
+    if (test_ab_is_running())
+    {
+        resp[0] = 0x00;
+        resp[1] = 0x02; // 错误：已在运行
+        send_response(conn_handle, CMD_TEST_START, resp, sizeof(resp));
+        ESP_LOGW(TAG, "TEST start failed: already running");
+        return;
+    }
+
+    motor_abort_ramp = false;
+
+    if (test_ab_start())
     {
         resp[0] = 0x01;
         resp[1] = 0x00;
-        ESP_LOGI(TAG, "Speed changed to: %s (%d)", speed_name, actual_speed);
+        send_response(conn_handle, CMD_TEST_START, resp, sizeof(resp));
+        ESP_LOGI(TAG, "TEST started");
     }
     else
     {
         resp[0] = 0x00;
         resp[1] = 0x03;
-        ESP_LOGW(TAG, "Speed change failed");
+        send_response(conn_handle, CMD_TEST_START, resp, sizeof(resp));
+        ESP_LOGE(TAG, "TEST start failed");
     }
-    send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
+}
+
+/**
+ * @brief 处理 TEST 模式停止命令
+ */
+static void handle_test_stop(uint16_t conn_handle)
+{
+    test_ab_stop();
+    motor_abort_ramp = false;
+
+    uint8_t resp[1] = {0x01};
+    send_response(conn_handle, CMD_TEST_STOP, resp, sizeof(resp));
+    ESP_LOGI(TAG, "TEST stopped");
 }
 
 /*==============================================================================
@@ -407,13 +616,16 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         return;
     }
 
-    uint8_t recv_checksum = data[len - 2];
-    uint8_t calc = calc_checksum(data, len - 2);
-    if (recv_checksum != calc)
+    // 3. ⭐ 校验 checksum（新增）
+    uint8_t received_checksum = data[len - 2];
+    uint8_t calculated_checksum = calc_checksum(data, len - 2);
+
+    if (received_checksum != calculated_checksum)
     {
-        ESP_LOGW(TAG, "Checksum mismatch: recv=0x%02X, calc=0x%02X", recv_checksum, calc);
+        ESP_LOGW(TAG, "Checksum error: got 0x%02X, expected 0x%02X", received_checksum, calculated_checksum);
         return;
     }
+
     uint16_t frame_len = data[2] | (data[3] << 8);
     uint16_t cmd = data[4] | (data[5] << 8);
     uint8_t *content = &data[6];
@@ -496,6 +708,20 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
             send_response(conn_handle, cmd, resp, sizeof(resp));
         }
         break;
+
+    /* ⭐ TEST 模式命令 */
+    case CMD_TEST_CONFIG:
+        handle_test_config(conn_handle, content, content_len);
+        break;
+    case CMD_TEST_START:
+        motor_abort_ramp = false;
+        handle_test_start(conn_handle);
+        break;
+    case CMD_TEST_STOP:
+        handle_test_stop(conn_handle);
+        motor_abort_ramp = false;
+        break;
+
     default:
         ESP_LOGW(TAG, "Unknown cmd: 0x%04X", cmd);
         break;
@@ -506,8 +732,7 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
  * GATT 访问回调
  *============================================================================*/
 
-static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                          struct ble_gatt_access_ctxt *ctxt, void *arg)
+static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR)
     {
@@ -526,8 +751,7 @@ static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     return BLE_ATT_ERR_UNLIKELY;
 }
 
-static int notify_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                             struct ble_gatt_access_ctxt *ctxt, void *arg)
+static int notify_chr_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     switch (ctxt->op)
     {
@@ -604,8 +828,7 @@ void send_motion_status(uint16_t conn_handle, const char *status)
         last_heartbeat_time = now;
     }
 
-    if (strncmp(status, "Loop:", 5) == 0 || strncmp(status, "Start", 5) == 0 ||
-        strncmp(status, "P:", 2) == 0)
+    if (strncmp(status, "Loop:", 5) == 0 || strncmp(status, "Start", 5) == 0 || strncmp(status, "P:", 2) == 0)
     {
         if (now - last_progress_time < PROGRESS_INTERVAL_MS)
             return;
@@ -664,10 +887,7 @@ void gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
     (void)arg;
 }
 
-void gatt_svr_subscribe_cb(struct ble_gap_event *event)
-{
-    (void)event;
-}
+void gatt_svr_subscribe_cb(struct ble_gap_event *event) { (void)event; }
 
 int gatt_svc_init(void)
 {

@@ -1,6 +1,6 @@
 /**
  * @file sensor.c
- * @brief 霍尔传感器实现 - 支持脉冲计数 + 圈数计数
+ * @brief 霍尔传感器实现 - 脉冲计数 + 圈数计数 + 转速计算 + 标定
  */
 
 #include "sensor.h"
@@ -24,10 +24,14 @@ static volatile int32_t net_cycles = 0;     // 净循环次数 (正向 - 反向)
 static volatile uint8_t last_state = 0;
 static volatile hall_direction_t direction = HALL_DIR_UNKNOWN;
 
-// TEST 标定测试相关变量
-#define HALL_CAL_MAX_RECORDS 256
-static volatile bool g_hall_cal_enable = false; // 标定模式开关
-static volatile uint32_t g_hall_cal_count = 0;  // 标定记录计数
+/* ===== 转速计算相关 ===== */
+static volatile int32_t last_count_for_rpm = 0;
+static volatile float current_rpm = 0.0f;
+static esp_timer_handle_t rpm_timer = NULL;
+
+/* ===== 标定测试相关 ===== */
+static volatile bool g_hall_cal_enable = false;
+static volatile uint32_t g_hall_cal_count = 0;
 
 /*==============================================================================
  * 私有函数
@@ -54,7 +58,7 @@ static uint8_t IRAM_ATTR sensor_read_state(void)
  * @param old_state 上一个状态
  * @param new_state 当前状态
  *
- * 有效状态: 1, 3, 2, 6, 4, 5
+ * 注意：以下序列是"假设值"，必须用标定模式实测确认！
  * 正向序列: 1 → 3 → 2 → 6 → 4 → 5 → 1
  * 反向序列: 1 → 5 → 4 → 6 → 2 → 3 → 1
  */
@@ -69,7 +73,6 @@ static inline void IRAM_ATTR hall_direction_check(uint8_t old_state, uint8_t new
         (old_state == 5 && new_state == 1))
     {
         direction = HALL_DIR_FORWARD;
-        // 完成一个正向循环: 5 → 1
         if (old_state == 5 && new_state == 1)
         {
             forward_cycles++;
@@ -85,7 +88,6 @@ static inline void IRAM_ATTR hall_direction_check(uint8_t old_state, uint8_t new
              (old_state == 3 && new_state == 1))
     {
         direction = HALL_DIR_REVERSE;
-        // 完成一个反向循环: 3 → 1
         if (old_state == 3 && new_state == 1)
         {
             reverse_cycles++;
@@ -110,7 +112,7 @@ static void IRAM_ATTR hall_isr(void *arg)
     // 状态变化 → 处理
     if (new_state != last_state)
     {
-        // TEST 标定模式下，打印详细状态（HA/HB/HC）
+        // 标定模式下才打印，正常模式不打印（避免拖慢中断）
         if (g_hall_cal_enable)
         {
             ESP_EARLY_LOGI(TAG, "[%3lu] HA=%d HB=%d HC=%d | State: %d -> %d",
@@ -122,21 +124,26 @@ static void IRAM_ATTR hall_isr(void *arg)
                            new_state);
             g_hall_cal_count++;
         }
-        else
-        {
-            // 正常模式下，只打印状态变化
-            ESP_EARLY_LOGI(TAG, "HA=%d HB=%d HC=%d | State: %d -> %d",
-                           (new_state >> 0) & 1, // HA
-                           (new_state >> 1) & 1, // HB
-                           (new_state >> 2) & 1, // HC
-                           last_state,
-                           new_state);
-        }
 
         hall_direction_check(last_state, new_state);
         hall_count++;
         last_state = new_state;
     }
+}
+
+/*==============================================================================
+ * 转速计算定时器回调（每 50ms 一次）
+ *============================================================================*/
+static void rpm_timer_callback(void *arg)
+{
+    int32_t now = hall_count;
+    int32_t delta = now - last_count_for_rpm;
+    last_count_for_rpm = now;
+
+    // 50ms 内跳变 delta 次
+    // 每电周期 6 个跳变，机械一圈 = 6 × 极对数 个跳变
+    // RPM = (delta / (6 × 极对数)) × (60000 / 50)
+    current_rpm = ((float)delta / (6.0f * MOTOR_POLE_PAIRS)) * 1200.0f;
 }
 
 /*==============================================================================
@@ -160,6 +167,8 @@ void sensor_init(void)
 
     last_state = sensor_read_state();
     ESP_LOGI(TAG, "Hall sensor initialized, state=%d", last_state);
+
+    sensor_start_rpm_timer();
 }
 
 uint8_t sensor_get_hall_state(void)
@@ -170,41 +179,20 @@ uint8_t sensor_get_hall_state(void)
 /*==============================================================================
  * 脉冲计数
  *============================================================================*/
-int32_t sensor_get_count(void)
-{
-    return hall_count;
-}
-
-void sensor_clear_count(void)
-{
-    hall_count = 0;
-}
+int32_t sensor_get_count(void) { return hall_count; }
+void sensor_clear_count(void) { hall_count = 0; }
 
 /*==============================================================================
  * 方向
  *============================================================================*/
-hall_direction_t sensor_get_direction(void)
-{
-    return direction;
-}
+hall_direction_t sensor_get_direction(void) { return direction; }
 
 /*==============================================================================
  * 圈数计数
  *============================================================================*/
-int32_t sensor_get_forward_cycles(void)
-{
-    return forward_cycles;
-}
-
-int32_t sensor_get_reverse_cycles(void)
-{
-    return reverse_cycles;
-}
-
-int32_t sensor_get_net_cycles(void)
-{
-    return net_cycles;
-}
+int32_t sensor_get_forward_cycles(void) { return forward_cycles; }
+int32_t sensor_get_reverse_cycles(void) { return reverse_cycles; }
+int32_t sensor_get_net_cycles(void) { return net_cycles; }
 
 void sensor_clear_all(void)
 {
@@ -217,25 +205,42 @@ void sensor_clear_all(void)
 }
 
 /*==============================================================================
+ * 转速
+ *============================================================================*/
+void sensor_start_rpm_timer(void)
+{
+    const esp_timer_create_args_t args = {
+        .callback = rpm_timer_callback,
+        .name = "rpm_timer"};
+    esp_timer_create(&args, &rpm_timer);
+    esp_timer_start_periodic(rpm_timer, 50000); // 50ms
+}
+
+float sensor_get_rpm(void)
+{
+    return current_rpm;
+}
+
+/*==============================================================================
  * 调试
  *============================================================================*/
 void sensor_print_hall_level(void)
 {
-    ESP_LOGI(TAG, "HA=%d HB=%d HC=%d | count=%ld | fwd=%ld rev=%ld net=%ld",
+    ESP_LOGI(TAG, "HA=%d HB=%d HC=%d | count=%ld | fwd=%ld rev=%ld net=%ld | rpm=%.1f",
              gpio_get_level(HALL_A_GPIO),
              gpio_get_level(HALL_B_GPIO),
              gpio_get_level(HALL_C_GPIO),
              hall_count,
              forward_cycles,
              reverse_cycles,
-             net_cycles);
+             net_cycles,
+             current_rpm);
 }
 
 /*==============================================================================
  * 霍尔标定测试函数
  *============================================================================*/
 
-// TEST 启动霍尔标定模式
 void hall_cal_start(void)
 {
     g_hall_cal_enable = true;
@@ -250,7 +255,6 @@ void hall_cal_start(void)
     ESP_LOGI(TAG, "");
 }
 
-// TEST 停止霍尔标定模式
 void hall_cal_stop(void)
 {
     g_hall_cal_enable = false;
@@ -262,7 +266,6 @@ void hall_cal_stop(void)
     ESP_LOGI(TAG, "");
 }
 
-// TEST 打印当前霍尔状态（手动调用）
 void hall_cal_print_current(void)
 {
     uint8_t state = sensor_read_state();

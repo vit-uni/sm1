@@ -106,164 +106,160 @@ void app_main(void)
     esp_err_t ret;
 
     /* 主循环状态变量 */
-    static bool relay_state = false;    /* 继电器总开关状态 */
-    static bool led_state = false;      /* LED 分开关状态 */
-    static int32_t last_hall_count = 0; /* 上次霍尔脉冲数 */
+    static bool relay_state = false; /* 继电器总开关状态 */
+    static bool led_state = false;   /* LED 分开关状态 */
 
     /* ========== 外设初始化（硬件层，最早执行）========== */
-    led_init();    /* 板载 LED — PWM 调光 */
-    beep_init();   /* 无源蜂鸣器 — GPIO39 */
-    relay_init();  /* 继电器 — GPIO40，高电平吸合 */
-    key_init();    /* KEY_POWER(GPIO0) + KEY_LED(GPIO45) + KEY_RGB(GPIO48) */
-    sensor_init(); /* 三路霍尔传感器 */
-    hall_cal_start();
-    // TEST_LOCK: motor_init() 会产生 PWM 信号，可能干扰霍尔测试，暂时注释
-    //  motor_init();
+    led_init();   /* 板载 LED — PWM 调光 */
+    beep_init();  /* 无源蜂鸣器 — GPIO39 */
+    relay_init(); /* 继电器 — GPIO40，高电平吸合 */
+    key_init();   /* KEY_POWER(GPIO0) + KEY_LED(GPIO45) + KEY_RGB(GPIO48) */
+    motor_init(); /* 电机 PWM 初始化 */
     ws2812_init();
 
-    last_hall_count = sensor_get_count();
-    // TEST_LOCK: ws2812_show_state() 会占用 CPU，暂时注释
-    //  ws2812_show_state(g_ws_state, g_ws_level);
+    // TEST_LOCK: 霍尔检测暂时注释，等标定完再打开
+    //  sensor_init();
+    //  hall_cal_start();
+
+    // TEST_LOCK: 霍尔计数暂时注释
+    //  static int32_t last_hall_count = 0;
+    //  last_hall_count = sensor_get_count();
+
+    ws2812_show_state(g_ws_state, g_ws_level);
 
     /* ========== BLE / NVS 初始化 ========== */
-    // TEST_LOCK: BLE 初始化会占用大量 CPU 和内存，可能影响霍尔测试，暂时注释
-    //  ret = nvs_flash_init();
-    //  if (ret == ESP_ERR_NVS_NO_FREE_PAGES ||
-    //      ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
-    //  {
-    //      ESP_ERROR_CHECK(nvs_flash_erase());
-    //      ret = nvs_flash_init();
-    //  }
-    //  if (ret != ESP_OK)
-    //  {
-    //      ESP_LOGE(TAG, "failed to initialize nvs flash, error code: %d", ret);
-    //      return;
-    //  }
+    ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES ||
+        ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "failed to initialize nvs flash, error code: %d", ret);
+        return;
+    }
 
-    // ret = nimble_port_init();
-    // if (ret != ESP_OK)
-    // {
-    //     ESP_LOGE(TAG, "failed to initialize nimble stack, error code: %d", ret);
-    //     return;
-    // }
+    ret = nimble_port_init();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "failed to initialize nimble stack, error code: %d", ret);
+        return;
+    }
 
-    // #if CONFIG_BT_NIMBLE_GAP_SERVICE
-    // rc = gap_init();
-    // if (rc != 0)
-    // {
-    //     ESP_LOGE(TAG, "failed to initialize GAP service, error code: %d", rc);
-    //     return;
-    // }
-    // #endif
+#if CONFIG_BT_NIMBLE_GAP_SERVICE
+    rc = gap_init();
+    if (rc != 0)
+    {
+        ESP_LOGE(TAG, "failed to initialize GAP service, error code: %d", rc);
+        return;
+    }
+#endif
 
-    // rc = gatt_svc_init();
-    // if (rc != 0)
-    // {
-    //     ESP_LOGE(TAG, "failed to initialize GATT server, error code: %d", rc);
-    //     return;
-    // }
+    rc = gatt_svc_init();
+    if (rc != 0)
+    {
+        ESP_LOGE(TAG, "failed to initialize GATT server, error code: %d", rc);
+        return;
+    }
 
-    // nimble_host_config_init();
+    nimble_host_config_init();
 
-    // rc = xTaskCreate(nimble_host_task, "NimBLE Host", 4 * 1024, NULL, 5, NULL);
-    // if (rc != pdPASS)
-    // {
-    //     ESP_LOGE(TAG, "failed to create NimBLE host task");
-    //     return;
-    // }
+    rc = xTaskCreate(nimble_host_task, "NimBLE Host", 4 * 1024, NULL, 5, NULL);
+    if (rc != pdPASS)
+    {
+        ESP_LOGE(TAG, "failed to create NimBLE host task");
+        return;
+    }
 
-    // TEST_LOCK: ws2812_blink_task 会不断刷新灯，干扰霍尔测试，暂时注释
-    //  rc = xTaskCreate(ws2812_blink_task, "WS2812 Blink", 3 * 1024, NULL, 4, NULL);
-    //  if (rc != pdPASS)
-    //  {
-    //      ESP_LOGE(TAG, "failed to create WS2812 blink task");
-    //      return;
-    //  }
+    rc = xTaskCreate(ws2812_blink_task, "WS2812 Blink", 3 * 1024, NULL, 4, NULL);
+    if (rc != pdPASS)
+    {
+        ESP_LOGE(TAG, "failed to create WS2812 blink task");
+        return;
+    }
 
-    /* ========== 主循环：霍尔测试模式 ========== */
+    /* ========== 主循环 ========== */
     ESP_LOGI(TAG, "========================================");
-    ESP_LOGI(TAG, "🔧 霍尔传感器测试模式");
-    ESP_LOGI(TAG, "========================================");
-    ESP_LOGI(TAG, "请用磁铁绕三个霍尔传感器转一圈");
+    ESP_LOGI(TAG, "🔧 系统已启动，蓝牙已开启");
     ESP_LOGI(TAG, "========================================");
 
     while (1)
     {
-        // TEST_LOCK: 霍尔测试期间，按键和继电器逻辑暂时注释
-        //  /* ---------- KEY_POWER：继电器总开关 ---------- */
-        //  if (key_power_pressed())
-        //  {
-        //      relay_state = !relay_state;
-
-        //     if (relay_state)
-        //     {
-        //         relay_on();
-        //         beep_play_twinkle();
-        //         if (led_state)
-        //         {
-        //             led_on();
-        //         }
-        //         ESP_LOGI(TAG, "KEY_POWER: relay ON");
-        //     }
-        //     else
-        //     {
-        //         relay_off();
-        //         led_state = false;
-        //         led_off();
-        //         beep_play_poweroff();
-        //         ESP_LOGI(TAG, "KEY_POWER: relay OFF (LED disabled)");
-        //     }
-        // }
-
-        // /* ---------- KEY_LED：LED 亮度切换 ---------- */
-        // if (key_led_pressed())
-        // {
-        //     if (relay_state)
-        //     {
-        //         led_next_brightness();
-        //         led_state = led_is_on();
-        //         ESP_LOGI(TAG, "KEY_LED: brightness changed");
-        //     }
-        //     else
-        //     {
-        //         ESP_LOGI(TAG, "KEY_LED: relay is OFF, LED disabled");
-        //     }
-        // }
-
-        // /* ---------- KEY_RGB：WS2812 状态切换 ---------- */
-        // if (key_rgb_pressed())
-        // {
-        //     switch (g_ws_state)
-        //     {
-        //     case WS2812_STATE_NORMAL:
-        //         g_ws_state = WS2812_STATE_CHARGING;
-        //         break;
-        //     case WS2812_STATE_CHARGING:
-        //         g_ws_state = WS2812_STATE_FULL;
-        //         break;
-        //     case WS2812_STATE_FULL:
-        //         g_ws_state = WS2812_STATE_ERROR;
-        //         break;
-        //     case WS2812_STATE_ERROR:
-        //     default:
-        //         g_ws_state = WS2812_STATE_NORMAL;
-        //         break;
-        //     }
-
-        //     ws2812_show_state(g_ws_state, g_ws_level);
-        //     ESP_LOGI(TAG, "WS2812 state -> %d", (int)g_ws_state);
-        // }
-
-        /* ---------- 霍尔传感器：读取脉冲/圈数 ---------- */
-        int32_t now_count = sensor_get_count();
-        int32_t now_net = sensor_get_net_cycles();
-
-        if (now_count != last_hall_count)
+        /* ---------- KEY_POWER：继电器总开关 ---------- */
+        if (key_power_pressed())
         {
-            ESP_LOGI(TAG, "Hall count=%" PRId32 ", net_cycles=%" PRId32 ", dir=%d",
-                     now_count, now_net, (int)sensor_get_direction());
-            last_hall_count = now_count;
+            relay_state = !relay_state;
+
+            if (relay_state)
+            {
+                relay_on();
+                beep_play_twinkle();
+                if (led_state)
+                {
+                    led_on();
+                }
+                ESP_LOGI(TAG, "KEY_POWER: relay ON");
+            }
+            else
+            {
+                relay_off();
+                led_state = false;
+                led_off();
+                beep_play_poweroff();
+                ESP_LOGI(TAG, "KEY_POWER: relay OFF (LED disabled)");
+            }
         }
+
+        /* ---------- KEY_LED：LED 亮度切换 ---------- */
+        if (key_led_pressed())
+        {
+            if (relay_state)
+            {
+                led_next_brightness();
+                led_state = led_is_on();
+                ESP_LOGI(TAG, "KEY_LED: brightness changed");
+            }
+            else
+            {
+                ESP_LOGI(TAG, "KEY_LED: relay is OFF, LED disabled");
+            }
+        }
+
+        /* ---------- KEY_RGB：WS2812 状态切换 ---------- */
+        if (key_rgb_pressed())
+        {
+            switch (g_ws_state)
+            {
+            case WS2812_STATE_NORMAL:
+                g_ws_state = WS2812_STATE_CHARGING;
+                break;
+            case WS2812_STATE_CHARGING:
+                g_ws_state = WS2812_STATE_FULL;
+                break;
+            case WS2812_STATE_FULL:
+                g_ws_state = WS2812_STATE_ERROR;
+                break;
+            case WS2812_STATE_ERROR:
+            default:
+                g_ws_state = WS2812_STATE_NORMAL;
+                break;
+            }
+
+            ws2812_show_state(g_ws_state, g_ws_level);
+            ESP_LOGI(TAG, "WS2812 state -> %d", (int)g_ws_state);
+        }
+
+        /* ---------- 霍尔传感器：暂时注释 ---------- */
+        //  int32_t now_count = sensor_get_count();
+        //  int32_t now_net = sensor_get_net_cycles();
+        //  if (now_count != last_hall_count)
+        //  {
+        //      ESP_LOGI(TAG, "Hall count=%" PRId32 ", net_cycles=%" PRId32 ", dir=%d",
+        //               now_count, now_net, (int)sensor_get_direction());
+        //      last_hall_count = now_count;
+        //  }
 
         vTaskDelay(pdMS_TO_TICKS(20));
     }
