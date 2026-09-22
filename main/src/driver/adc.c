@@ -15,8 +15,8 @@
  * 硬件配置
  *============================================================================*/
 #define ADC_UNIT ADC_UNIT_1
-#define ADC_CHANNEL ADC_CHANNEL_0 // GPIO0
-#define ADC_ATTEN ADC_ATTEN_DB_12 // 0-3.6V 量程
+#define ADC_CHANNEL ADC_CHANNEL_1 // GPIO2
+#define ADC_ATTEN ADC_ATTEN_DB_12 // 0-3.3V 量程
 #define ADC_BITWIDTH ADC_BITWIDTH_12
 
 /*==============================================================================

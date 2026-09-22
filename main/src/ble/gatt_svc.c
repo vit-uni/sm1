@@ -10,7 +10,8 @@
 #include "esp_timer.h"
 #include "motion_mode.h"
 #include "motor.h"
-#include "test.h" // ⭐ 新增：TEST 模块
+#include "motor_boost.h"
+#include "test.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -64,15 +65,14 @@ extern volatile bool motor_abort_ramp;
 #define CMD_MOTOR_TEST_MID 0x02F1
 #define CMD_MOTOR_TEST_HIGH 0x02F2
 
-// ⭐ TEST 模式命令
-#define CMD_TEST_CONFIG 0x0301 // 配置为 TEST 模式
-#define CMD_TEST_START 0x0302  // 启动 TEST（独立命令，不与现有 CMD_START 冲突）
-#define CMD_TEST_STOP 0x0303   // 停止 TEST
+#define CMD_TEST_CONFIG 0x0301
+#define CMD_TEST_START 0x0302
+#define CMD_TEST_STOP 0x0303
 
 /*==============================================================================
- * ⭐ TEST 模式状态
+ * TEST 模式状态
  *============================================================================*/
-static bool test_mode_configured = false; // 是否配置为 TEST 模式
+static bool test_mode_configured = false;
 
 /*==============================================================================
  * 私有函数声明
@@ -89,7 +89,6 @@ static void handle_clear_config(uint16_t conn_handle);
 static void handle_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len);
 static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t len);
 
-/* ⭐ TEST 模式处理函数 */
 static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len);
 static void handle_test_start(uint16_t conn_handle);
 static void handle_test_stop(uint16_t conn_handle);
@@ -182,36 +181,27 @@ static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 {
     ESP_LOGI(TAG, "handle_set_config: len=%d", len);
 
-    /* ⭐⭐⭐ 1. 无论电机处于什么状态，立即停止 */
     ESP_LOGW(TAG, "Config received, stopping all motion immediately...");
 
-    /* 停止 TEST 模式（如果正在运行） */
     if (test_ab_is_running())
     {
         test_ab_stop();
     }
 
-    /* 停止运动模式（如果正在运行） */
     if (motion_mode_is_active())
     {
         motion_mode_stop();
     }
 
-    /* ⭐ 强制停止电机（PWM=0） */
-    motor_stop();
+    motor_boost_stop();
 
-    /* ⭐ 清除 TEST 配置（互斥） */
     test_ab_clear_config();
-
-    /* ⭐ 清除运动模式配置（旧配置） */
     motion_mode_clear_config();
 
-    /* 等待电机完全停止 */
     vTaskDelay(pdMS_TO_TICKS(200));
 
     ESP_LOGI(TAG, "All motion stopped, old config cleared");
 
-    /* ⭐⭐⭐ 2. 解析新配置 */
     if (len < 3)
     {
         uint8_t resp[] = {0x00, 0x00, 0x00, 0x00};
@@ -267,7 +257,6 @@ static void handle_start(uint16_t conn_handle)
 {
     uint8_t resp[2];
 
-    /* ⭐ 1. 优先检查 TEST 模式是否已配置 */
     if (test_ab_is_configured())
     {
         ESP_LOGI(TAG, "Starting TEST_AB mode via CMD_START");
@@ -300,7 +289,6 @@ static void handle_start(uint16_t conn_handle)
         return;
     }
 
-    /* ⭐ 2. 否则走运动模式 */
     const motion_config_t *cfg = motion_mode_get_config();
 
     if (!cfg->is_configured)
@@ -338,18 +326,16 @@ static void handle_start(uint16_t conn_handle)
         ESP_LOGE(TAG, "Start failed");
     }
 }
+
 static void handle_stop(uint16_t conn_handle)
 {
-
-    // 停止 TEST 模式（如果正在运行）
     if (test_ab_is_running())
     {
         test_ab_stop();
     }
 
     motion_mode_stop();
-    motor_stop();
-    // motor_abort_ramp = false;
+    motor_boost_stop();
 
     uint8_t resp[1] = {0x01};
     send_response(conn_handle, CMD_STOP, resp, sizeof(resp));
@@ -425,10 +411,8 @@ static void handle_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len)
 
     ESP_LOGI(TAG, "Set speed: %s (%d)", speed_name, actual_speed);
 
-    /* ⭐ 1. 更新运动模式当前速度 */
     motion_mode_set_current_speed(actual_speed);
 
-    /* ⭐ 2. TEST 模式在运行 */
     if (test_ab_is_running())
     {
         test_ab_set_speed(actual_speed);
@@ -439,7 +423,6 @@ static void handle_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len)
         return;
     }
 
-    /* ⭐ 3. 运动模式在运行 */
     if (motion_mode_is_active())
     {
         bool success = motion_mode_set_running_speed(actual_speed);
@@ -459,20 +442,20 @@ static void handle_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len)
         return;
     }
 
-    /* ⭐ 4. 手动模式（电机正在转），直接切换速度 */
-    if (motor_is_running())
+    motor_boost_status_t st;
+    motor_boost_get_status(&st);
+    if (st.is_running)
     {
-        motor_set_speed_direct(actual_speed);
+        motor_boost_set_target_pwm(actual_speed);
         motion_mode_set_current_speed(actual_speed);
 
         resp[0] = 0x01;
         resp[1] = 0x00;
         send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
-        ESP_LOGI(TAG, "Manual speed changed directly to: %s (%d)", speed_name, actual_speed);
+        ESP_LOGI(TAG, "Manual speed changed to: %s (%d)", speed_name, actual_speed);
         return;
     }
 
-    /* ⭐ 5. 电机停止，只记录速度 */
     resp[0] = 0x01;
     resp[1] = 0x00;
     send_response(conn_handle, CMD_SET_SPEED, resp, sizeof(resp));
@@ -480,20 +463,13 @@ static void handle_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len)
 }
 
 /*==============================================================================
- * ⭐ TEST 模式命令处理
+ * TEST 模式命令处理
  *============================================================================*/
-
-/**
- * @brief 处理 TEST 模式配置命令
- * @note 数据格式: data[0] = speed_low_byte, data[1] = speed_high_byte (可选)
- *       如果 len < 2，使用默认速度 TEST_AB_DEFAULT_SPEED
- */
 
 static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 {
     ESP_LOGI(TAG, "handle_test_config: len=%d", len);
 
-    /* ⭐⭐⭐ 1. 无论电机处于什么状态，立即停止 */
     ESP_LOGW(TAG, "TEST config received, stopping all motion immediately...");
 
     if (test_ab_is_running())
@@ -506,9 +482,8 @@ static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
         motion_mode_stop();
     }
 
-    motor_stop();
+    motor_boost_stop();
 
-    /* ⭐ 清除配置（互斥） */
     test_ab_clear_config();
     motion_mode_clear_config();
 
@@ -516,7 +491,6 @@ static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 
     ESP_LOGI(TAG, "All motion stopped, old config cleared");
 
-    /* ⭐⭐⭐ 2. 解析新配置 */
     uint16_t speed = TEST_AB_DEFAULT_SPEED;
 
     if (len >= 2)
@@ -536,9 +510,7 @@ static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
     send_response(conn_handle, CMD_TEST_CONFIG, resp, sizeof(resp));
     ESP_LOGI(TAG, "TEST mode configured, speed=%d", speed);
 }
-/**
- * @brief 处理 TEST 模式启动命令
- */
+
 static void handle_test_start(uint16_t conn_handle)
 {
     uint8_t resp[2];
@@ -546,7 +518,7 @@ static void handle_test_start(uint16_t conn_handle)
     if (!test_mode_configured)
     {
         resp[0] = 0x00;
-        resp[1] = 0x01; // 错误：未配置
+        resp[1] = 0x01;
         send_response(conn_handle, CMD_TEST_START, resp, sizeof(resp));
         ESP_LOGW(TAG, "TEST start failed: not configured");
         return;
@@ -555,7 +527,7 @@ static void handle_test_start(uint16_t conn_handle)
     if (test_ab_is_running())
     {
         resp[0] = 0x00;
-        resp[1] = 0x02; // 错误：已在运行
+        resp[1] = 0x02;
         send_response(conn_handle, CMD_TEST_START, resp, sizeof(resp));
         ESP_LOGW(TAG, "TEST start failed: already running");
         return;
@@ -579,9 +551,6 @@ static void handle_test_start(uint16_t conn_handle)
     }
 }
 
-/**
- * @brief 处理 TEST 模式停止命令
- */
 static void handle_test_stop(uint16_t conn_handle)
 {
     test_ab_stop();
@@ -616,7 +585,6 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         return;
     }
 
-    // 3. ⭐ 校验 checksum（新增）
     uint8_t received_checksum = data[len - 2];
     uint8_t calculated_checksum = calc_checksum(data, len - 2);
 
@@ -657,7 +625,9 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_MOTOR_FORWARD:
         ESP_LOGI(TAG, "CMD: MOTOR FORWARD");
-        motor_smooth_switch(MOTOR_FORWARD, SPEED_HIGH, 2);
+        motor_boost_set_direction(true);
+        motor_boost_set_target_pwm(SPEED_HIGH);
+        motor_boost_start();
         motion_mode_set_current_speed(SPEED_HIGH);
         {
             uint8_t resp[] = {0x01};
@@ -666,7 +636,9 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_MOTOR_BACKWARD:
         ESP_LOGI(TAG, "CMD: MOTOR BACKWARD");
-        motor_smooth_switch(MOTOR_BACKWARD, SPEED_HIGH, 2);
+        motor_boost_set_direction(false);
+        motor_boost_set_target_pwm(SPEED_HIGH);
+        motor_boost_start();
         motion_mode_set_current_speed(SPEED_HIGH);
         {
             uint8_t resp[] = {0x01};
@@ -675,7 +647,7 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_MOTOR_STOP:
         ESP_LOGI(TAG, "CMD: MOTOR STOP");
-        motor_stop();
+        motor_boost_stop();
         {
             uint8_t resp[] = {0x01};
             send_response(conn_handle, cmd, resp, sizeof(resp));
@@ -683,7 +655,9 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_MOTOR_TEST_LOW:
         ESP_LOGI(TAG, "CMD: TEST LOW");
-        motor_smooth_switch(MOTOR_FORWARD, SPEED_LOW, 2);
+        motor_boost_set_direction(true);
+        motor_boost_set_target_pwm(SPEED_LOW);
+        motor_boost_start();
         motion_mode_set_current_speed(SPEED_LOW);
         {
             uint8_t resp[] = {0x01};
@@ -692,7 +666,9 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_MOTOR_TEST_MID:
         ESP_LOGI(TAG, "CMD: TEST MID");
-        motor_smooth_switch(MOTOR_FORWARD, SPEED_MID, 2);
+        motor_boost_set_direction(true);
+        motor_boost_set_target_pwm(SPEED_MID);
+        motor_boost_start();
         motion_mode_set_current_speed(SPEED_MID);
         {
             uint8_t resp[] = {0x01};
@@ -701,7 +677,9 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_MOTOR_TEST_HIGH:
         ESP_LOGI(TAG, "CMD: TEST HIGH");
-        motor_smooth_switch(MOTOR_FORWARD, SPEED_HIGH, 2);
+        motor_boost_set_direction(true);
+        motor_boost_set_target_pwm(SPEED_HIGH);
+        motor_boost_start();
         motion_mode_set_current_speed(SPEED_HIGH);
         {
             uint8_t resp[] = {0x01};
@@ -709,7 +687,6 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         }
         break;
 
-    /* ⭐ TEST 模式命令 */
     case CMD_TEST_CONFIG:
         handle_test_config(conn_handle, content, content_len);
         break;

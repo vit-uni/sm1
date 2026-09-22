@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "gatt_svc.h"
 #include "motor.h"
+#include "motor_boost.h"
 #include "sensor.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -371,7 +372,19 @@ static const motion_mode_t *all_modes[] = {&mode_running, &mode_standing, &mode_
 /*==============================================================================
  * 核心函数: 霍尔控制单次运动
  *============================================================================*/
-static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_t speed, uint32_t timeout_ms)
+/**
+ * @brief 单次运动：从当前位置朝目标方向转，直到霍尔数到 target_pulses
+ *        或者步骤总时间到，就退出。
+ * @param is_forward      true 正转，false 反转
+ * @param target_pulses   目标霍尔脉冲数
+ * @param speed           速度档位
+ * @param step_start_time 步骤开始的时间戳（ms）
+ * @param duration_sec    步骤总时长（秒）
+ * @return true  = 霍尔达标，正常换向
+ *         false = 步骤时间到，或者被停止，退出步骤
+ */
+static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_t speed,
+                                 uint32_t step_start_time, uint16_t duration_sec)
 {
     if (target_pulses == 0)
     {
@@ -381,25 +394,24 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
 
     // 重置霍尔计数器
     sensor_clear_count();
-    uint32_t start_time = esp_timer_get_time() / 1000;
 
-    ESP_LOGI(TAG, "Move %s: target=%lu pulses, timeout=%lu ms", is_forward ? "FWD" : "REV", target_pulses, timeout_ms);
+    ESP_LOGI(TAG, "Move %s: target=%lu pulses, step_duration=%u s",
+             is_forward ? "FWD" : "REV", target_pulses, duration_sec);
 
     // 启动电机
-    motor_smooth_switch(is_forward ? MOTOR_FORWARD : MOTOR_BACKWARD, speed, 6);
-
-    bool target_reached = false;
-    bool timeout_triggered = false;
+    motor_boost_smooth_switch(is_forward, 0.0f, 300);
+    motor_boost_set_target_pwm(speed);
+    motor_boost_start();
 
     while (1)
     {
         esp_task_wdt_reset();
-        vTaskDelay(pdMS_TO_TICKS(5));
+        vTaskDelay(pdMS_TO_TICKS(20));
 
-        // 检查是否被停止
+        // 检查是否被外部停止
         if (!is_running)
         {
-            motor_stop();
+            motor_boost_stop();
             return false;
         }
 
@@ -407,38 +419,24 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
         uint32_t current_pulses = sensor_get_count();
         if (current_pulses >= target_pulses)
         {
-            target_reached = true;
             ESP_LOGI(TAG, "✅ Hall target reached: %lu pulses", current_pulses);
-            break;
+            motor_boost_stop();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            return true;
         }
 
-        // 检查超时
-        uint32_t elapsed = (esp_timer_get_time() / 1000) - start_time;
-        if (elapsed >= timeout_ms)
+        // 检查步骤总时间
+        uint32_t elapsed = (esp_timer_get_time() / 1000) - step_start_time;
+        if (elapsed >= (uint32_t)duration_sec * 1000)
         {
-            timeout_triggered = true;
-            ESP_LOGW(TAG, "⚠️ Timeout! %lu/%lu pulses, %lu ms", current_pulses, target_pulses, elapsed);
-            break;
+            ESP_LOGW(TAG, "⏰ Step duration reached! %lu/%lu pulses, %lu ms",
+                     current_pulses, target_pulses, elapsed);
+            motor_boost_stop();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            return false;
         }
     }
-
-    // 停止电机
-    motor_stop();
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    if (target_reached)
-    {
-        ESP_LOGI(TAG, "✅ Completed by Hall count");
-        return true;
-    }
-    else if (timeout_triggered)
-    {
-        ESP_LOGI(TAG, "⚠️ Completed by timeout (Hall may be faulty)");
-        return true;
-    }
-    return false;
 }
-
 /*==============================================================================
  * 核心函数: 等待负载检测
  *============================================================================*/
@@ -446,8 +444,11 @@ static bool wait_for_load_detection(uint16_t speed)
 {
     ESP_LOGI(TAG, "Waiting for load (current > %.2fA)...", CURRENT_THRESHOLD_A);
 
-    // 先正向低速转动
-    motor_smooth_switch(MOTOR_FORWARD, speed, 6);
+    // 先正向低速转动 (经 motor_boost, 开环)
+    motor_boost_smooth_switch(true, 0.0f, 300);
+    motor_boost_set_target_pwm(speed);
+    motor_boost_start();
+
     uint32_t start_time = esp_timer_get_time() / 1000;
 
     while (1)
@@ -457,14 +458,14 @@ static bool wait_for_load_detection(uint16_t speed)
 
         if (!is_running)
         {
-            motor_stop();
+            motor_boost_stop();
             return false;
         }
 
         // 检测电流
         if (adc_is_load_detected())
         {
-            motor_stop();
+            motor_boost_stop();
             vTaskDelay(pdMS_TO_TICKS(200));
             ESP_LOGI(TAG, "✅ Load detected! Current > %.2fA", CURRENT_THRESHOLD_A);
             return true;
@@ -474,7 +475,7 @@ static bool wait_for_load_detection(uint16_t speed)
         uint32_t elapsed = (esp_timer_get_time() / 1000) - start_time;
         if (elapsed >= 5000)
         {
-            motor_stop();
+            motor_boost_stop();
             ESP_LOGW(TAG, "⚠️ Load detection timeout, continuing");
             return true;
         }
@@ -491,50 +492,45 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed)
         return;
     }
 
-    // 霍尔脉冲数 (直接从步骤读取，不再换算)
     uint32_t pulses_to_a = step->origin_to_a;
     uint32_t pulses_to_b = step->origin_to_b;
-    uint32_t timeout_ms = step->duration_sec * 1000;
 
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "Step %d: A=%lu pulses, B=%lu pulses", step->step, pulses_to_a, pulses_to_b);
-    ESP_LOGI(TAG, "Timeout: %d sec, Speed: %s(%d)", step->duration_sec, get_speed_name(speed), speed);
+    ESP_LOGI(TAG, "Duration: %d sec, Speed: %s(%d)", step->duration_sec, get_speed_name(speed), speed);
     ESP_LOGI(TAG, "========================================");
 
-    // 1. 等待负载检测 (电流 > 0.1A)
+    // 1. 等待负载检测
     if (!wait_for_load_detection(speed))
     {
         return;
     }
 
-    // 2. 步骤开始时间
+    // 2. 记录步骤开始时间
     uint32_t step_start_time = esp_timer_get_time() / 1000;
     bool go_to_a = true;
 
-    // 发送开始消息
     char start_msg[32];
     snprintf(start_msg, sizeof(start_msg), "Step%d Start", step->step);
     send_motion_status(current_conn_handle, start_msg);
 
-    // 3. 循环: A ↔ B (霍尔控制)
+    // 3. 循环: A ↔ B，直到步骤总时间到，或被停止
     while (is_running)
     {
         esp_task_wdt_reset();
 
-        // 检查步骤总时间是否到了
+        // 每次循环前检查步骤总时间
         uint32_t elapsed = (esp_timer_get_time() / 1000) - step_start_time;
-        if (elapsed >= (step->duration_sec * 1000))
+        if (elapsed >= (uint32_t)step->duration_sec * 1000)
         {
-            ESP_LOGI(TAG, "⏰ Step duration completed");
+            ESP_LOGI(TAG, "⏰ Step duration completed (%lu ms)", elapsed);
             break;
         }
 
-        // 确定目标
         uint32_t target = go_to_a ? pulses_to_a : pulses_to_b;
-        bool is_forward = go_to_a;
 
-        // 执行单次运动 (霍尔达标 OR 超时)
-        if (!move_once_with_hall(is_forward, target, speed, timeout_ms))
+        // 单次运动：霍尔达标返回 true，步骤时间到返回 false
+        if (!move_once_with_hall(go_to_a, target, speed, step_start_time, step->duration_sec))
         {
             break;
         }
@@ -545,12 +541,11 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed)
     }
 
     // 4. 步骤结束
-    motor_stop();
+    motor_boost_stop();
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "Step %d COMPLETED", step->step);
     ESP_LOGI(TAG, "========================================");
 }
-
 /*==============================================================================
  * 单步任务
  *============================================================================*/
@@ -638,7 +633,7 @@ static void full_mode_task(void *arg)
         if (is_running && i < mode->step_count - 1)
         {
             ESP_LOGI(TAG, "Pausing before next step...");
-            motor_stop();
+            motor_boost_stop();
             for (int j = 0; j < 1; j++)
             {
                 if (!is_running)
@@ -663,7 +658,7 @@ static void full_mode_task(void *arg)
         ESP_LOGI(TAG, "=== [%s] Stopped by user ===", mode->name);
     }
 
-    motor_stop();
+    motor_boost_stop();
     is_running = false;
     current_mode = NULL;
     motion_task_handle = NULL;
@@ -802,7 +797,7 @@ void motion_mode_stop(void)
     ESP_LOGI(TAG, "Stopping [%s]...", current_mode ? current_mode->name : "Unknown");
 
     is_running = false;
-    motor_stop();
+    motor_boost_stop();
 
     if (motion_task_handle != NULL)
     {
@@ -918,7 +913,9 @@ uint8_t motion_mode_get_step_count(uint8_t mode_id)
 
 bool motion_mode_set_running_speed(uint16_t speed)
 {
-    if (!motor_is_running())
+    motor_boost_status_t st;
+    motor_boost_get_status(&st);
+    if (!st.is_running)
     {
         ESP_LOGW(TAG, "Motor not running, cannot change speed");
         return false;
@@ -936,6 +933,7 @@ bool motion_mode_set_running_speed(uint16_t speed)
         return true;
     }
 
+    motor_boost_set_target_pwm(speed);
     requested_speed = speed;
     speed_change_requested = true;
 
