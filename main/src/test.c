@@ -334,7 +334,7 @@ void test_ab_task(void *arg)
             test_ab_set_state(TEST_AB_BACKWARD);
             ESP_LOGI(TAG, "[Loop %lu] BACKWARD: A -> Origin (%lu ms)", loop_count, TEST_AB_MOVE_MS);
 
-            motor_control(MOTOR_BACKWARD, current_speed);
+            motor_control(MOTOR_BACKWARD, current_speed); 
 
             if (!test_ab_wait(TEST_AB_MOVE_MS))
             {
