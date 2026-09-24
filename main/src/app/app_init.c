@@ -125,7 +125,7 @@ void app_start_tasks(void)
         return;
     }
 
-    rc = xTaskCreate(ir_safety_start_task, "APP_IR_SAFETY", 3 * 1024, NULL, 4, NULL);
+    rc = xTaskCreate(ir_safety_task, "APP_IR_SAFETY", 3 * 1024, NULL, 4, NULL);
     if (rc != pdPASS)
     {
         ESP_LOGE(TAG, "ir_safety_start_task failed");

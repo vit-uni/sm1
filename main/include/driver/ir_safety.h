@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include "driver/gpio.h"
 
-#ifdef __cplusplus
+#ifdef __cplusplus 
 extern "C" {
 #endif
 
@@ -22,7 +22,7 @@ void ir_safety_init(void);
 void ir_safety_start_task(void);
 bool ir_safety_is_obstacle(void);
 int ir_safety_get_level(void);
-
+void ir_safety_task(void *param);
 #ifdef __cplusplus
 }
 #endif
