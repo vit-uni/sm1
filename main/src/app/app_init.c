@@ -13,6 +13,7 @@
 #include "adc.h"
 #include "app_key.h"
 #include "app_ws2812.h"
+#include "ir_safety.h"
 
 #undef TAG
 #define TAG "APP_INIT"
@@ -56,7 +57,7 @@ void app_init_all(void)
     ws2812_init();
     adc_init();
     motor_boost_init();
-
+    ir_safety_init(); // ⭐ 加上这行
     // sensor_init();
 
     app_ws2812_show_default();
@@ -103,7 +104,6 @@ void app_init_all(void)
 void app_start_tasks(void)
 {
     BaseType_t rc;
-
     rc = xTaskCreate(nimble_host_task, "NimBLE Host", 4 * 1024, NULL, 5, NULL);
     if (rc != pdPASS)
     {
@@ -122,6 +122,13 @@ void app_start_tasks(void)
     if (rc != pdPASS)
     {
         ESP_LOGE(TAG, "app_key_task failed");
+        return;
+    }
+
+    rc = xTaskCreate(ir_safety_start_task, "APP_IR_SAFETY", 3 * 1024, NULL, 4, NULL);
+    if (rc != pdPASS)
+    {
+        ESP_LOGE(TAG, "ir_safety_start_task failed");
         return;
     }
 }

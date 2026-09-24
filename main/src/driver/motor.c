@@ -8,7 +8,7 @@
 #include "driver/ledc.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
-#include "ws2812.h"
+#include "ws2812.h" 
 #include "sensor.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -37,7 +37,7 @@
  * 全局变量
  *============================================================================*/
 volatile bool motor_abort_ramp = false;
-QueueHandle_t motor_queue = NULL;
+QueueHandle_t motor_queue = NULL; 
 int motor_current_speed = 0;
 int motor_current_dir = MOTOR_FORWARD;
 

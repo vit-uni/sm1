@@ -1,6 +1,7 @@
 #include "common.h"
 #include "app_init.h"
 #include "motor_boost.h"
+#include "ir_safety.h"
 
 #undef TAG
 #define TAG "APP_MAIN"
@@ -9,7 +10,6 @@ void app_main(void)
 {
     app_init_all();
     app_start_tasks();
-
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "系统已启动，蓝牙已开启");
     ESP_LOGI(TAG, "========================================");
