@@ -4,7 +4,6 @@
  */
 
 #include "gatt_svc.h"
-#include "adc.h"
 #include "common.h"
 #include "driver/ledc.h"
 #include "esp_timer.h"

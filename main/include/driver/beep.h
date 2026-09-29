@@ -4,7 +4,7 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 
-#define BEEP_GPIO GPIO_NUM_39
+#define BEEP_GPIO GPIO_NUM_9
 
 #define BEEP_LEDC_TIMER LEDC_TIMER_1
 #define BEEP_LEDC_CHANNEL LEDC_CHANNEL_1

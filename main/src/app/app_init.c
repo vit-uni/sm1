@@ -10,7 +10,7 @@
 #include "sensor.h"
 #include "motor.h"
 #include "motor_boost.h"
-#include "adc.h"
+#include "driver/bat_adc.h"
 #include "app_key.h"
 #include "app_ws2812.h"
 #include "ir_safety.h"
@@ -55,7 +55,7 @@ void app_init_all(void)
     key_init();
     motor_init();
     ws2812_init();
-    adc_init();
+    bat_adc_init();
     motor_boost_init();
     ir_safety_init(); // ⭐ 加上这行
     // sensor_init();

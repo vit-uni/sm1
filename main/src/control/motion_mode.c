@@ -4,7 +4,7 @@
  */
 
 #include "motion_mode.h"
-#include "adc.h"
+
 #include "common.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
@@ -17,6 +17,7 @@
 #include <freertos/task.h>
 #include <stdlib.h>
 #include <string.h>
+#include "driver/bat_adc.h"
 
 #undef TAG
 #define TAG "MOTION"
@@ -463,7 +464,7 @@ static bool wait_for_load_detection(uint16_t speed)
         }
 
         // 检测电流
-        if (adc_is_load_detected())
+        if (bat_adc_is_load_detected())
         {
             motor_boost_stop();
             vTaskDelay(pdMS_TO_TICKS(200));

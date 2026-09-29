@@ -9,9 +9,9 @@ extern "C" {
 #endif
 
 /* ===== 霍尔 GPIO 定义 ===== */
-#define HALL_A_GPIO GPIO_NUM_16
-#define HALL_B_GPIO GPIO_NUM_18
-#define HALL_C_GPIO GPIO_NUM_19
+#define HALL_A_GPIO GPIO_NUM_10
+#define HALL_B_GPIO GPIO_NUM_11
+#define HALL_C_GPIO GPIO_NUM_12
 
 /* ===== 电机极对数，根据铭牌改 ===== */
 #define MOTOR_POLE_PAIRS  7

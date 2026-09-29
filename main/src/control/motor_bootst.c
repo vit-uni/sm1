@@ -1,7 +1,6 @@
 #include "motor_boost.h"
 #include "motor.h"
 #include "sensor.h"
-#include "adc.h"
 #include "common.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -10,6 +9,7 @@
 #include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "driver/bat_adc.h"
 
 #undef TAG
 #define TAG "BOOST"
@@ -127,7 +127,7 @@ static void pid_task(void *arg)
 
             if (s_load_cfg.mode == LOAD_ADAPT_FEEDFORWARD)
             {
-                float current = adc_get_current_a();
+                float current = bat_adc_get_current_a();
                 out += current * s_load_cfg.feedforward_k;
                 if (out > s_speed_pid.output_max)
                     out = s_speed_pid.output_max;
@@ -160,7 +160,7 @@ static void stall_task(void *arg)
 
         if (s_running)
         {
-            float current = adc_get_current_a();
+            float current = bat_adc_get_current_a();
             float rpm = sensor_get_rpm();
 
             if (current > s_stall_cfg.current_threshold_a &&
@@ -461,5 +461,5 @@ void motor_boost_get_status(motor_boost_status_t *status)
     status->pid_enabled = s_pid_enabled;
     status->is_running = s_running;
     status->is_stalled = s_is_stalled;
-    status->current_a = adc_get_current_a();
+    status->current_a = bat_adc_get_current_a();
 }
