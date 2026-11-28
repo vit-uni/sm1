@@ -3,7 +3,6 @@
 #include "sensor.h"
 #include "common.h"
 #include "esp_log.h"
-#include "esp_timer.h"
 #include "esp_task_wdt.h"
 #include <math.h>
 #include <string.h>
@@ -51,9 +50,6 @@ static load_adapt_config_t s_load_cfg = {
     .derate_ratio = 0.7f,
     .feedforward_k = 50.0f,
 };
-
-static TaskHandle_t s_pid_task_handle = NULL;
-static TaskHandle_t s_stall_task_handle = NULL;
 
 /*==============================================================================
  * PID 实现
@@ -208,16 +204,14 @@ bool motor_boost_init(void)
 
     pid_init(&s_speed_pid, 1.5f, 0.3f, 0.05f, 0.0f, 1023.0f);
 
-    BaseType_t rc = xTaskCreate(pid_task, "boost_pid", 4096, NULL, 5,
-                                &s_pid_task_handle);
+    BaseType_t rc = xTaskCreate(pid_task, "boost_pid", 4096, NULL, 5, NULL);
     if (rc != pdPASS)
     {
         ESP_LOGE(TAG, "pid_task create failed");
         return false;
     }
 
-    rc = xTaskCreate(stall_task, "boost_stall", 4096, NULL, 4,
-                     &s_stall_task_handle);
+    rc = xTaskCreate(stall_task, "boost_stall", 4096, NULL, 4, NULL);
     if (rc != pdPASS)
     {
         ESP_LOGE(TAG, "stall_task create failed");

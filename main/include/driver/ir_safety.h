@@ -15,11 +15,11 @@ extern "C" {
 #endif
 
 /* ===== 红外传感器 GPIO 定义 ===== */
-#define IR_SAFETY_GPIO GPIO_NUM_4
+#define IR_SAFETY_GPIO GPIO_NUM_3
 
 /* ===== 公共函数 ===== */
 void ir_safety_init(void);
-void ir_safety_start_task(void);
+void ir_safety_start_task(void); 
 bool ir_safety_is_obstacle(void);
 int ir_safety_get_level(void);
 void ir_safety_task(void *param);

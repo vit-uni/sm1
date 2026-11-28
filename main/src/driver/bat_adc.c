@@ -10,6 +10,7 @@
 
 #include "bat_adc.h"
 #include "common.h"
+#include "driver/bat_hw.h"
 #include "esp_log.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
@@ -19,33 +20,13 @@
 #define TAG "BAT_ADC"
 
 /*==============================================================================
- * 硬件配置
+ * 硬件配置（单元/通道/分压比/INA199 参数见 bat_hw.h）
  *============================================================================*/
-#define BAT_ADC_UNIT        ADC_UNIT_1
 #define BAT_ADC_ATTEN       ADC_ATTEN_DB_12      /* 0~3.3V 量程 */
 #define BAT_ADC_BITWIDTH    ADC_BITWIDTH_12
 
-/* 电池电压通道：GPIO2 → ADC1_CH1 */
-#define BAT_ADC_VOLT_CH     ADC_CHANNEL_1
-
-/* 放电电流通道：GPIO1 → ADC1_CH0 */
-#define BAT_ADC_CUR_CH      ADC_CHANNEL_0
-
-/* 分压比：(R66 + R68) / R68 = (800K + 39K) / 39K ≈ 21.5
- * TODO: PCB 回来后用万用表实测反推 */
-#define BAT_ADC_DIV_RATIO   21.5f
-
-/* 电流换算参数 */
-#define BAT_ADC_SHUNT_R     0.01f                /* 采样电阻 R11 = 10mΩ */
-#define BAT_ADC_AMP_GAIN    50.0f                /* INA199A1 增益 */
-
 /* 软件滤波采样次数 */
 #define BAT_ADC_SAMPLE_NUM  8
-
-/* 负载检测阈值：电流超过此值认为有负载 */
-#ifndef CURRENT_THRESHOLD_A
-#define CURRENT_THRESHOLD_A 0.05f                /* 50mA */
-#endif
 
 /*==============================================================================
  * 静态变量
@@ -109,13 +90,13 @@ void bat_adc_init(void)
         .bitwidth = BAT_ADC_BITWIDTH,
     };
 
-    ret = adc_oneshot_config_channel(s_adc_handle, BAT_ADC_VOLT_CH, &chan_cfg);
+    ret = adc_oneshot_config_channel(s_adc_handle, BAT_VOLT_CHANNEL, &chan_cfg);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "VBAT channel config failed: %d", ret);
         return;
     }
 
-    ret = adc_oneshot_config_channel(s_adc_handle, BAT_ADC_CUR_CH, &chan_cfg);
+    ret = adc_oneshot_config_channel(s_adc_handle, CUR_ADC_CHANNEL, &chan_cfg);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "CUR channel config failed: %d", ret);
         return;
@@ -134,7 +115,7 @@ void bat_adc_init(void)
     }
 
     ESP_LOGI(TAG, "Battery ADC initialized: VBAT=CH%d, CUR=CH%d",
-             BAT_ADC_VOLT_CH, BAT_ADC_CUR_CH);
+             BAT_VOLT_CHANNEL, CUR_ADC_CHANNEL);
 }
 
 /*==============================================================================
@@ -143,13 +124,13 @@ void bat_adc_init(void)
 
 float bat_adc_get_voltage(void)
 {
-    float v_adc = bat_adc_read_channel_voltage(BAT_ADC_VOLT_CH);
-    return v_adc * BAT_ADC_DIV_RATIO;
+    float v_adc = bat_adc_read_channel_voltage(BAT_VOLT_CHANNEL);
+    return v_adc * BAT_VOLT_DIV_RATIO;
 }
 
 float bat_adc_get_voltage_raw(void)
 {
-    return bat_adc_read_channel_voltage(BAT_ADC_VOLT_CH);
+    return bat_adc_read_channel_voltage(BAT_VOLT_CHANNEL);
 }
 
 /*==============================================================================
@@ -158,11 +139,11 @@ float bat_adc_get_voltage_raw(void)
 
 float bat_adc_get_current_a(void)
 {
-    float vout = bat_adc_read_channel_voltage(BAT_ADC_CUR_CH);
+    float vout = bat_adc_read_channel_voltage(CUR_ADC_CHANNEL);
 
     /* INA199 输出公式：VOUT = I × R_shunt × Gain
      * 所以 I = VOUT / (R_shunt × Gain) */
-    float current = vout / (BAT_ADC_SHUNT_R * BAT_ADC_AMP_GAIN);
+    float current = vout / (SHUNT_RESISTOR * INA199_GAIN);
 
     /* 小于 5mA 视为 0，去噪声 */
     if (current < 0.005f) current = 0.0f;
@@ -192,7 +173,7 @@ int bat_adc_get_voltage_raw_val(void)
 {
     if (s_adc_handle == NULL) return 0;
     int raw = 0;
-    adc_oneshot_read(s_adc_handle, BAT_ADC_VOLT_CH, &raw);
+    adc_oneshot_read(s_adc_handle, BAT_VOLT_CHANNEL, &raw);
     return raw;
 }
 
@@ -200,6 +181,6 @@ int bat_adc_get_current_raw_val(void)
 {
     if (s_adc_handle == NULL) return 0;
     int raw = 0;
-    adc_oneshot_read(s_adc_handle, BAT_ADC_CUR_CH, &raw);
+    adc_oneshot_read(s_adc_handle, CUR_ADC_CHANNEL, &raw);
     return raw;
 }

@@ -12,10 +12,10 @@
 #include "test.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "motor.h"
+#include "ir_safety.h"
 
 /*==============================================================================
  * 私有宏定义
@@ -66,6 +66,15 @@ static bool test_ab_wait(uint32_t ms)
         {
             return false;
         }
+#if TEST_AB_IR_STOP_ENABLED
+        if (ir_safety_is_obstacle())
+        {
+            ESP_LOGW(TAG, "Obstacle detected, abort wait");
+            is_running = false;
+            current_state = TEST_AB_STOPPING;
+            return false;
+        }
+#endif
         if (esp_task_wdt_status(NULL) == ESP_OK)
         {
             esp_task_wdt_reset();
@@ -335,7 +344,7 @@ void test_ab_task(void *arg)
             test_ab_set_state(TEST_AB_BACKWARD);
             ESP_LOGI(TAG, "[Loop %lu] BACKWARD: A -> Origin (%lu ms)", loop_count, TEST_AB_MOVE_MS);
 
-            motor_control(MOTOR_BACKWARD, current_speed); 
+            motor_control(MOTOR_BACKWARD, current_speed);
 
             if (!test_ab_wait(TEST_AB_MOVE_MS))
             {

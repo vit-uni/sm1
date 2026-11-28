@@ -13,7 +13,7 @@
 #define TAG "IR_SAFETY"
 
 /* ===== 测试模式开关 ===== */
-#define IR_TEST_MODE 0 // 1=只打印，不停机；0=检测到障碍物立即停机
+#define IR_TEST_MODE 1 // 1=只打印，不停机；0=检测到障碍物立即停机
 
 /* ===== 静态变量 ===== */
 static volatile bool obstacle_detected = false;

@@ -25,8 +25,8 @@ extern "C"
     typedef struct
     {
         uint8_t step;           /**< 步骤编号 (从1开始) */
-        uint32_t origin_to_a;   /**< 原点到A点的霍尔脉冲数 (不是cm!) */
-        uint32_t origin_to_b;   /**< 原点到B点的霍尔脉冲数 (不是cm!) */
+        uint32_t origin_to_a;   /**< 正程脉冲数 (hw=6脉冲/圈时精度只有2.3cm) */
+        uint32_t origin_to_b;   /**< 反程脉冲数 */
         uint16_t duration_sec;  /**< 持续时间 (秒) */
         uint16_t default_speed; /**< 默认速度 (130/236/360) */
     } mode_step_t;

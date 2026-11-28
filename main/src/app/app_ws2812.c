@@ -17,11 +17,19 @@ void app_ws2812_next_state(void)
 {
     switch (g_ws_state)
     {
-    case WS2812_STATE_NORMAL:   g_ws_state = WS2812_STATE_CHARGING; break;
-    case WS2812_STATE_CHARGING: g_ws_state = WS2812_STATE_FULL;     break;
-    case WS2812_STATE_FULL:     g_ws_state = WS2812_STATE_ERROR;    break;
+    case WS2812_STATE_NORMAL:
+        g_ws_state = WS2812_STATE_CHARGING;
+        break;
+    case WS2812_STATE_CHARGING:
+        g_ws_state = WS2812_STATE_FULL;
+        break;
+    case WS2812_STATE_FULL:
+        g_ws_state = WS2812_STATE_ERROR;
+        break;
     case WS2812_STATE_ERROR:
-    default:                    g_ws_state = WS2812_STATE_NORMAL;   break;
+    default:
+        g_ws_state = WS2812_STATE_NORMAL;
+        break;
     }
     ws2812_show_state(g_ws_state, g_ws_level);
     ESP_LOGI(TAG, "WS2812 state -> %d", (int)g_ws_state);
@@ -36,8 +44,10 @@ void app_ws2812_blink_task(void *param)
         if (g_ws_state == WS2812_STATE_CHARGING)
         {
             on = !on;
-            if (on) ws2812_show_charging();
-            else    ws2812_clear();
+            if (on)
+                ws2812_show_charging();
+            else
+                ws2812_clear();
             vTaskDelay(pdMS_TO_TICKS(500));
         }
         else

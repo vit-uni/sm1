@@ -9,10 +9,8 @@
 /*==============================================================================
  * 标准C库头文件
  *============================================================================*/
-#include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 /*==============================================================================
@@ -62,24 +60,8 @@ typedef enum
 } motor_direction_t;
 
 /*==============================================================================
- * 霍尔-距离换算参数 (根据实际电机调整)
- *============================================================================*/
-#define PULSES_PER_REVOLUTION 9         // 转一圈的霍尔脉冲数 (7对极 × 3)
-#define DISTANCE_PER_REVOLUTION_CM 0.5f // 转一圈移动的距离 (cm)
-
-/*==============================================================================
  * 电流检测阈值
  *============================================================================*/
 #define CURRENT_THRESHOLD_A 0.1f // 负载检测阈值 (A)
 
-/**
- * @brief 距离 → 霍尔脉冲数 换算
- * @param distance_cm 距离 (cm)
- * @return 对应的霍尔脉冲数
- */
-static inline int32_t cm_to_pulses(uint16_t distance_cm)
-{
-    float revolutions = (float)distance_cm / DISTANCE_PER_REVOLUTION_CM;
-    return (int32_t)(revolutions * PULSES_PER_REVOLUTION);
-}
 #endif /* COMMON_H */

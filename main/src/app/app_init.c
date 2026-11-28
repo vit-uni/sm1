@@ -2,7 +2,6 @@
 #include "common.h"
 #include "gap.h"
 #include "gatt_svc.h"
-#include "led.h"
 #include "beep.h"
 #include "key.h"
 #include "relay.h"
@@ -17,6 +16,10 @@
 
 #undef TAG
 #define TAG "APP_INIT"
+
+/* 调试开关：1 = 上电即进入霍尔标定模式，每秒 dump 状态跳变序列
+ * 用于确认磁环真实的每圈跳变数与方向序列，测完改回 0 */
+#define HALL_CAL_ON_BOOT 0
 
 void ble_store_config_init(void);
 
@@ -49,7 +52,6 @@ static void nimble_host_task(void *param)
 
 void app_init_all(void)
 {
-    led_init();
     beep_init();
     relay_init();
     key_init();
@@ -58,7 +60,11 @@ void app_init_all(void)
     bat_adc_init();
     motor_boost_init();
     ir_safety_init(); // ⭐ 加上这行
-    // sensor_init();
+    sensor_init();
+
+#if HALL_CAL_ON_BOOT
+    hall_cal_start();
+#endif
 
     app_ws2812_show_default();
 

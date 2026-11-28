@@ -5,7 +5,6 @@
 
 #include "gatt_svc.h"
 #include "common.h"
-#include "driver/ledc.h"
 #include "esp_timer.h"
 #include "motion_mode.h"
 #include "motor.h"
@@ -21,12 +20,6 @@
 #define TAG "GATT"
 
 /*==============================================================================
- * PWM 配置
- *============================================================================*/
-#define PWM_SPEED_MODE LEDC_LOW_SPEED_MODE
-#define PWM_CHANNEL LEDC_CHANNEL_0
-
-/*==============================================================================
  * BLE 限流控制变量
  *============================================================================*/
 static uint32_t last_heartbeat_time = 0;
@@ -38,9 +31,6 @@ static int heartbeat_counter = 0;
 #define PROGRESS_INTERVAL_MS 10000
 #define MIN_SEND_INTERVAL_MS 500
 #define MAX_HEARTBEAT_COUNT 3
-
-extern uint16_t current_conn_handle;
-extern volatile bool motor_abort_ramp;
 
 /*==============================================================================
  * 协议定义
@@ -80,6 +70,9 @@ static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle, struct ble
 static int notify_chr_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static uint8_t calc_checksum(uint8_t *data, uint16_t len);
 static void send_response(uint16_t conn_handle, uint16_t cmd, uint8_t *content, uint8_t content_len);
+static void send_ack(uint16_t conn_handle, uint16_t cmd);
+static void motor_direct(uint16_t conn_handle, uint16_t cmd, bool forward, uint16_t speed);
+static void stop_all_motion(void);
 static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len);
 static void handle_start(uint16_t conn_handle);
 static void handle_stop(uint16_t conn_handle);
@@ -172,6 +165,39 @@ static void send_response(uint16_t conn_handle, uint16_t cmd, uint8_t *content, 
     send_notification(conn_handle, frame, idx);
 }
 
+/* 回一字节 0x01 确认 */
+static void send_ack(uint16_t conn_handle, uint16_t cmd)
+{
+    uint8_t resp = 0x01;
+    send_response(conn_handle, cmd, &resp, 1);
+}
+
+/* 直控电机（开环）并回 ACK */
+static void motor_direct(uint16_t conn_handle, uint16_t cmd, bool forward, uint16_t speed)
+{
+    motor_boost_set_direction(forward);
+    motor_boost_set_target_pwm(speed);
+    motor_boost_start();
+    motion_mode_set_current_speed(speed);
+    send_ack(conn_handle, cmd);
+}
+
+/* 停掉所有运动并清空旧配置 */
+static void stop_all_motion(void)
+{
+    if (test_ab_is_running())
+        test_ab_stop();
+
+    if (motion_mode_is_active())
+        motion_mode_stop();
+
+    motor_boost_stop();
+    test_ab_clear_config();
+    motion_mode_clear_config();
+
+    vTaskDelay(pdMS_TO_TICKS(200));
+}
+
 /*==============================================================================
  * 命令处理函数
  *============================================================================*/
@@ -182,22 +208,7 @@ static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 
     ESP_LOGW(TAG, "Config received, stopping all motion immediately...");
 
-    if (test_ab_is_running())
-    {
-        test_ab_stop();
-    }
-
-    if (motion_mode_is_active())
-    {
-        motion_mode_stop();
-    }
-
-    motor_boost_stop();
-
-    test_ab_clear_config();
-    motion_mode_clear_config();
-
-    vTaskDelay(pdMS_TO_TICKS(200));
+    stop_all_motion();
 
     ESP_LOGI(TAG, "All motion stopped, old config cleared");
 
@@ -336,8 +347,7 @@ static void handle_stop(uint16_t conn_handle)
     motion_mode_stop();
     motor_boost_stop();
 
-    uint8_t resp[1] = {0x01};
-    send_response(conn_handle, CMD_STOP, resp, sizeof(resp));
+    send_ack(conn_handle, CMD_STOP);
     ESP_LOGI(TAG, "Motion stopped");
 }
 
@@ -366,8 +376,7 @@ static void handle_clear_config(uint16_t conn_handle)
 {
     motion_mode_clear_config();
 
-    uint8_t resp[1] = {0x01};
-    send_response(conn_handle, CMD_CLEAR_CONFIG, resp, sizeof(resp));
+    send_ack(conn_handle, CMD_CLEAR_CONFIG);
     ESP_LOGI(TAG, "Config cleared");
 }
 
@@ -471,22 +480,7 @@ static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 
     ESP_LOGW(TAG, "TEST config received, stopping all motion immediately...");
 
-    if (test_ab_is_running())
-    {
-        test_ab_stop();
-    }
-
-    if (motion_mode_is_active())
-    {
-        motion_mode_stop();
-    }
-
-    motor_boost_stop();
-
-    test_ab_clear_config();
-    motion_mode_clear_config();
-
-    vTaskDelay(pdMS_TO_TICKS(200));
+    stop_all_motion();
 
     ESP_LOGI(TAG, "All motion stopped, old config cleared");
 
@@ -555,8 +549,7 @@ static void handle_test_stop(uint16_t conn_handle)
     test_ab_stop();
     motor_abort_ramp = false;
 
-    uint8_t resp[1] = {0x01};
-    send_response(conn_handle, CMD_TEST_STOP, resp, sizeof(resp));
+    send_ack(conn_handle, CMD_TEST_STOP);
     ESP_LOGI(TAG, "TEST stopped");
 }
 
@@ -624,66 +617,28 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_MOTOR_FORWARD:
         ESP_LOGI(TAG, "CMD: MOTOR FORWARD");
-        motor_boost_set_direction(true);
-        motor_boost_set_target_pwm(SPEED_HIGH);
-        motor_boost_start();
-        motion_mode_set_current_speed(SPEED_HIGH);
-        {
-            uint8_t resp[] = {0x01};
-            send_response(conn_handle, cmd, resp, sizeof(resp));
-        }
+        motor_direct(conn_handle, cmd, true, SPEED_HIGH);
         break;
     case CMD_MOTOR_BACKWARD:
         ESP_LOGI(TAG, "CMD: MOTOR BACKWARD");
-        motor_boost_set_direction(false);
-        motor_boost_set_target_pwm(SPEED_HIGH);
-        motor_boost_start();
-        motion_mode_set_current_speed(SPEED_HIGH);
-        {
-            uint8_t resp[] = {0x01};
-            send_response(conn_handle, cmd, resp, sizeof(resp));
-        }
+        motor_direct(conn_handle, cmd, false, SPEED_HIGH);
         break;
     case CMD_MOTOR_STOP:
         ESP_LOGI(TAG, "CMD: MOTOR STOP");
         motor_boost_stop();
-        {
-            uint8_t resp[] = {0x01};
-            send_response(conn_handle, cmd, resp, sizeof(resp));
-        }
+        send_ack(conn_handle, cmd);
         break;
     case CMD_MOTOR_TEST_LOW:
         ESP_LOGI(TAG, "CMD: TEST LOW");
-        motor_boost_set_direction(true);
-        motor_boost_set_target_pwm(SPEED_LOW);
-        motor_boost_start();
-        motion_mode_set_current_speed(SPEED_LOW);
-        {
-            uint8_t resp[] = {0x01};
-            send_response(conn_handle, cmd, resp, sizeof(resp));
-        }
+        motor_direct(conn_handle, cmd, true, SPEED_LOW);
         break;
     case CMD_MOTOR_TEST_MID:
         ESP_LOGI(TAG, "CMD: TEST MID");
-        motor_boost_set_direction(true);
-        motor_boost_set_target_pwm(SPEED_MID);
-        motor_boost_start();
-        motion_mode_set_current_speed(SPEED_MID);
-        {
-            uint8_t resp[] = {0x01};
-            send_response(conn_handle, cmd, resp, sizeof(resp));
-        }
+        motor_direct(conn_handle, cmd, true, SPEED_MID);
         break;
     case CMD_MOTOR_TEST_HIGH:
         ESP_LOGI(TAG, "CMD: TEST HIGH");
-        motor_boost_set_direction(true);
-        motor_boost_set_target_pwm(SPEED_HIGH);
-        motor_boost_start();
-        motion_mode_set_current_speed(SPEED_HIGH);
-        {
-            uint8_t resp[] = {0x01};
-            send_response(conn_handle, cmd, resp, sizeof(resp));
-        }
+        motor_direct(conn_handle, cmd, true, SPEED_HIGH);
         break;
 
     case CMD_TEST_CONFIG:

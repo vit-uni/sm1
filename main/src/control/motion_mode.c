@@ -10,7 +10,6 @@
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "gatt_svc.h"
-#include "motor.h"
 #include "motor_boost.h"
 #include "sensor.h"
 #include <freertos/FreeRTOS.h>
@@ -26,16 +25,12 @@
  * 静态变量
  *============================================================================*/
 static uint16_t current_running_speed = 0;
-static bool speed_change_requested = false;
-static uint16_t requested_speed = 0;
 
 static const motion_mode_t *current_mode = NULL;
-static bool is_running = false;
+static volatile bool is_running = false;
 static TaskHandle_t motion_task_handle = NULL;
 
 static motion_config_t current_config = {.mode_id = 0, .step_index = 255, .speed = SPEED_MID, .is_configured = false};
-
-extern uint16_t current_conn_handle;
 
 /*==============================================================================
  * 辅助函数
@@ -63,24 +58,177 @@ static uint16_t get_valid_speed(uint16_t speed, uint16_t default_speed)
     return default_speed;
 }
 
+/* 统一起步序列：先停、换向、再加载 PWM（调用点复用，避免重复代码） */
+static void motor_start_dir(bool forward, uint16_t speed)
+{
+    motor_boost_stop();
+    motor_boost_set_direction(forward);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    motor_boost_set_target_pwm(speed);
+    motor_boost_start();
+}
+
 /*==============================================================================
- * 模式数据 (所有距离已换算为霍尔脉冲数)
- * 换算公式: 脉冲数 = 距离(cm) / 0.5cm/圈 × 21脉冲/圈
+ * 模式数据
+ * 行程以 cm 表（stroke_cm_t，单位 0.1cm）为权威源，运行时按
+ * pulses = cm × PULSES_PER_CM (= HALL_PULSES_PER_REV / 13.82) 换算；
+ * mode_step_t 里的 origin_to_a/b 仅作兼容兜底，新数据只需维护 cm 表。
+ * 注意：往复机构 A、B 必须相等，否则每个循环净漂移 (A-B) 个脉冲
  * ============================================================================*/
 
 // ===== 模式1: 跑步 (9步) =====
+// 标定基准：轮径 44mm，轮周长 13.82cm，圆板 6 脉冲/圈
+// 系数：0.434 脉冲/cm（1 脉冲 ≈ 2.30cm），脉冲字段只作兼容兜底，
+// 实际行程以 cm_running（0.1cm）为准
 static const mode_step_t steps_running[9] = {
-    {1, 672, 672, 180, SPEED_MID}, // 16cm
-    {2, 546, 546, 60, SPEED_HIGH}, // 13cm
-    {3, 378, 336, 60, SPEED_MID},  // 9cm, 8cm
-    {4, 84, 672, 60, SPEED_MID},   // 2cm, 16cm
-    {5, 420, 588, 60, SPEED_MID},  // 10cm, 14cm
-    {6, 378, 378, 60, SPEED_MID},  // 9cm, 9cm
-    {7, 462, 882, 180, SPEED_MID}, // 11cm, 21cm
-    {8, 1092, 42, 60, SPEED_MID},  // 26cm, 1cm
-    {9, 294, 420, 60, SPEED_MID}   // 7cm, 10cm
+    {1, 7, 7, 180, SPEED_MID},    // 16cm 往复
+    {2, 6, 6, 60, SPEED_HIGH},    // 13cm 往复
+    {3, 4, 4, 60, SPEED_MID},     // 9cm 往复
+    {4, 1, 1, 60, SPEED_MID},     // 2cm 往复
+    {5, 4, 4, 60, SPEED_MID},     // 10cm 往复
+    {6, 4, 4, 60, SPEED_MID},     // 9cm 往复
+    {7, 5, 5, 180, SPEED_MID},    // 11cm 往复
+    {8, 11, 11, 60, SPEED_MID},   // 26cm 往复
+    {9, 3, 3, 60, SPEED_MID}      // 7cm 往复
+};
+
+/* 0.1cm 行程表：与 steps_running 一一对应（6 脉冲/圈做不到 1cm 分辨率时的补充） */
+typedef struct
+{
+    uint16_t a_cm10; /**< 正程行程 (0.1cm) */
+    uint16_t b_cm10; /**< 反程行程 (0.1cm) */
+} stroke_cm_t;
+
+static const stroke_cm_t cm_running[9] = {
+    {160, 160}, // 16cm
+    {130, 130}, // 13cm
+    {90, 90},   // 9cm
+    {20, 20},   // 2cm
+    {100, 100}, // 10cm
+    {90, 90},   // 9cm
+    {110, 110}, // 11cm
+    {260, 260}, // 26cm
+    {70, 70}    // 7cm
 };
 const motion_mode_t mode_running = {0, "RUNNING", steps_running, 9};
+
+static const stroke_cm_t cm_standing[7] = {
+    {100, 70}, {140, 160}, {150, 150}, {100, 140}, {30, 70}, {60, 140}, {250, 50}};
+static const stroke_cm_t cm_climbing[8] = {
+    {90, 130}, {100, 200}, {150, 100}, {70, 100}, {150, 150}, {70, 80}, {30, 70}, {110, 130}};
+static const stroke_cm_t cm_sitting[8] = {
+    {80, 80}, {150, 150}, {110, 120}, {50, 50}, {20, 20}, {20, 50}, {30, 40}, {50, 50}};
+static const stroke_cm_t cm_back_training[7] = {
+    {70, 80}, {120, 120}, {40, 60}, {80, 70}, {60, 90}, {30, 30}, {40, 20}};
+static const stroke_cm_t cm_leg_training[7] = {
+    {80, 80}, {50, 50}, {150, 150}, {90, 90}, {250, 50}, {90, 60}, {80, 80}};
+static const stroke_cm_t cm_glute_training[7] = {
+    {300, 250}, {300, 450}, {300, 390}, {300, 320}, {300, 260}, {300, 180}, {300, 160}};
+static const stroke_cm_t cm_cycling[10] = {
+    {300, 400}, {300, 260}, {300, 150}, {300, 180}, {400, 300},
+    {300, 410}, {300, 150}, {300, 200}, {300, 290}, {300, 180}};
+static const stroke_cm_t cm_butterfly[15] = {
+    {300, 210}, {300, 440}, {300, 350}, {300, 280}, {300, 380},
+    {300, 340}, {300, 260}, {300, 310}, {300, 260}, {300, 140},
+    {300, 200}, {300, 350}, {300, 350}, {300, 260}, {300, 340}};
+static const stroke_cm_t cm_breaststroke[14] = {
+    {300, 420}, {300, 370}, {300, 230}, {300, 280}, {300, 320},
+    {300, 270}, {300, 270}, {300, 370}, {300, 240}, {300, 440},
+    {300, 230}, {300, 260}, {300, 250}, {300, 260}};
+static const stroke_cm_t cm_backstroke[13] = {
+    {300, 250}, {300, 380}, {300, 240}, {300, 350}, {300, 270},
+    {300, 330}, {300, 270}, {300, 220}, {300, 450}, {300, 450},
+    {300, 230}, {300, 260}, {300, 260}};
+static const stroke_cm_t cm_freestyle[15] = {
+    {300, 170}, {300, 240}, {300, 230}, {300, 270}, {300, 280},
+    {300, 270}, {300, 280}, {300, 450}, {300, 190}, {300, 190},
+    {300, 190}, {300, 450}, {300, 340}, {300, 250}, {300, 350}};
+static const stroke_cm_t cm_tennis[23] = {
+    {300, 180}, {300, 250}, {300, 400}, {300, 230}, {300, 240},
+    {300, 340}, {300, 280}, {300, 260}, {300, 280}, {300, 260},
+    {300, 260}, {300, 340}, {300, 340}, {300, 240}, {300, 370},
+    {300, 280}, {300, 280}, {300, 440}, {300, 140}, {300, 170},
+    {300, 430}, {300, 230}, {300, 400}};
+static const stroke_cm_t cm_golf[15] = {
+    {300, 180}, {300, 470}, {300, 450}, {300, 340}, {300, 360},
+    {300, 370}, {300, 230}, {300, 370}, {300, 400}, {300, 200},
+    {300, 320}, {300, 270}, {300, 250}, {300, 240}, {300, 250}};
+static const stroke_cm_t cm_table_tennis[20] = {
+    {300, 430}, {300, 350}, {300, 240}, {300, 360}, {300, 160},
+    {300, 440}, {300, 430}, {300, 440}, {300, 380}, {300, 260},
+    {300, 250}, {300, 310}, {300, 330}, {300, 390}, {300, 240},
+    {300, 250}, {300, 340}, {300, 250}, {300, 370}, {300, 240}};
+static const stroke_cm_t cm_skiing[16] = {
+    {300, 370}, {300, 150}, {300, 170}, {300, 170}, {300, 400},
+    {300, 200}, {300, 230}, {300, 370}, {300, 370}, {300, 230},
+    {300, 370}, {300, 340}, {300, 270}, {300, 200}, {300, 340},
+    {300, 230}};
+static const stroke_cm_t cm_volleyball[15] = {
+    {300, 220}, {300, 210}, {300, 210}, {300, 150}, {300, 200},
+    {300, 390}, {300, 390}, {300, 250}, {300, 180}, {300, 340},
+    {300, 230}, {300, 340}, {300, 260}, {300, 240}, {300, 350}};
+
+/* 返回某模式的 0.1cm 行程表（按 mode_id 索引，未知模式回退到脉冲字段） */
+static const stroke_cm_t *mode_cm_table(const motion_mode_t *mode)
+{
+    switch (mode->mode_id)
+    {
+    case 0:
+        return cm_running;
+    case 1:
+        return cm_standing;
+    case 2:
+        return cm_climbing;
+    case 3:
+        return cm_sitting;
+    case 4:
+        return cm_back_training;
+    case 5:
+        return cm_leg_training;
+    case 6:
+        return cm_glute_training;
+    case 7:
+        return cm_cycling;
+    case 8:
+        return cm_butterfly;
+    case 9:
+        return cm_breaststroke;
+    case 10:
+        return cm_backstroke;
+    case 11:
+        return cm_freestyle;
+    case 12:
+        return cm_tennis;
+    case 13:
+        return cm_golf;
+    case 14:
+        return cm_table_tennis;
+    case 15:
+        return cm_skiing;
+    case 16:
+        return cm_volleyball;
+    default:
+        return NULL;
+    }
+}
+
+/* 取第 idx 步的 0.1cm 行程；无表时返回 false */
+static bool get_stroke_cm(const motion_mode_t *mode, uint8_t idx, uint16_t *a_cm10, uint16_t *b_cm10)
+{
+    const stroke_cm_t *t = mode_cm_table(mode);
+    if (t == NULL || idx >= mode->step_count)
+        return false;
+
+    *a_cm10 = t[idx].a_cm10;
+    *b_cm10 = t[idx].b_cm10;
+    return (*a_cm10 > 0);
+}
+
+/* 0.1cm → 脉冲数（保留小数，供 move_distance 做时间补偿） */
+static float cm10_to_pulses(uint16_t cm10)
+{
+    return ((float)cm10 / 10.0f) * PULSES_PER_CM;
+}
 
 // ===== 模式2: 久站 (7步) =====
 static const mode_step_t steps_standing[7] = {
@@ -373,41 +521,93 @@ static const motion_mode_t *all_modes[] = {&mode_running, &mode_standing, &mode_
 /*==============================================================================
  * 核心函数: 霍尔控制单次运动
  *============================================================================*/
+/* 霍尔无信号保护：连续这么久没有新脉冲就判定传感器失效 */
+#define HALL_LOST_TIMEOUT_MS 3000
+/* 行程采样周期 */
+#define PULSE_POLL_MS 5
+/* 停机后滑行测量时长 */
+#define COAST_SETTLE_MS 150
+/* 无历史速度时的脉冲周期兜底值 (us)，约 300ms/脉冲 */
+#define PERIOD_FALLBACK_US 300000.0f
+
+/* 跨行程学习量：停机滑行脉冲数、脉冲周期 */
+static float s_coast_pulses = 0.0f;
+static float s_period_us = 0.0f;
+
 /**
- * @brief 单次运动：从当前位置朝目标方向转，直到霍尔数到 target_pulses
- *        或者步骤总时间到，就退出。
+ * @brief 停机并学习滑行脉冲
+ */
+static void stop_and_learn(void)
+{
+    int32_t stop_count = sensor_get_count();
+    motor_boost_stop();
+    vTaskDelay(pdMS_TO_TICKS(COAST_SETTLE_MS));
+
+    float extra = (float)(sensor_get_count() - stop_count);
+    if (extra < 0.0f)
+        extra = 0.0f;
+
+    s_coast_pulses = 0.7f * s_coast_pulses + 0.3f * extra;
+    if (s_coast_pulses > 1.5f)
+        s_coast_pulses = 1.5f;
+}
+
+/**
+ * @brief 单程运动：走 pulses_f 个脉冲（支持小数）
+ *
+ * 6 脉冲/圈的霍尔只能给出 2.3cm 的整数刻度，所以策略是：
+ *   - 整脉冲部分用电平计数闭环
+ *   - 小数部分用"上一个脉冲周期 × 余量"计时补足
+ *   - 停机滑行量在线学习并在下一次目标里扣除
+ *
  * @param is_forward      true 正转，false 反转
- * @param target_pulses   目标霍尔脉冲数
- * @param speed           速度档位
+ * @param pulses_f        目标脉冲数（可带小数）
+ * @param speed           速度档位 (PWM)
  * @param step_start_time 步骤开始的时间戳（ms）
  * @param duration_sec    步骤总时长（秒）
- * @return true  = 霍尔达标，正常换向
- *         false = 步骤时间到，或者被停止，退出步骤
+ * @return true = 达标, false = 超时 / 被停止 / 霍尔失效
  */
-static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_t speed,
-                                 uint32_t step_start_time, uint16_t duration_sec)
+static bool move_distance(bool is_forward, float pulses_f, uint16_t speed,
+                          uint32_t step_start_time, uint16_t duration_sec)
 {
-    if (target_pulses == 0)
+    if (pulses_f <= 0.01f)
     {
-        ESP_LOGW(TAG, "target_pulses = 0, skip");
+        ESP_LOGW(TAG, "distance = 0, skip");
         return true;
     }
 
-    // 重置霍尔计数器
-    sensor_clear_count();
+    int32_t start_count = sensor_get_count();
 
-    ESP_LOGI(TAG, "Move %s: target=%lu pulses, step_duration=%u s",
-             is_forward ? "FWD" : "REV", target_pulses, duration_sec);
+    /* 制动点 = 目标 - 已学到的滑行量 */
+    float stop_f = pulses_f - s_coast_pulses;
+    if (stop_f < 0.3f)
+        stop_f = 0.3f;
 
-    // 启动电机
-    motor_boost_smooth_switch(is_forward, 0.0f, 300);
-    motor_boost_set_target_pwm(speed);
-    motor_boost_start();
+    uint32_t whole = (uint32_t)stop_f;
+    float frac = stop_f - (float)whole;
+    if (frac < 0.05f)
+        frac = 0.0f;
+
+    /* 先停再换向，避免 smooth_switch 的 350ms 空转 */
+    motor_start_dir(is_forward, speed);
+
+    ESP_LOGI(TAG, "Move %s: %.2f pulses (%.1fcm) whole=%lu frac=%.2f coast=%.2f",
+             is_forward ? "FWD" : "REV", pulses_f, pulses_f / PULSES_PER_CM,
+             (unsigned long)whole, frac, s_coast_pulses);
+
+    uint16_t approach_pwm = (uint16_t)((speed * 2U) / 3U);
+    bool braking = false;
+    uint32_t last_done = 0;
+    uint32_t last_progress_ms = esp_timer_get_time() / 1000;
+    float period_us = (s_period_us > 1000.0f) ? s_period_us : PERIOD_FALLBACK_US;
+    float last_dt_us = 0.0f; // 最近一次实测脉冲间隔（反映当前实际速度）
+    int64_t t_prev_pulse_us = 0;
+    int64_t t_whole_us = 0;
 
     while (1)
     {
         esp_task_wdt_reset();
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(pdMS_TO_TICKS(PULSE_POLL_MS));
 
         // 检查是否被外部停止
         if (!is_running)
@@ -416,24 +616,83 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
             return false;
         }
 
-        // 检查霍尔计数
-        uint32_t current_pulses = sensor_get_count();
-        if (current_pulses >= target_pulses)
+        int32_t delta = sensor_get_count() - start_count;
+        uint32_t done = (delta > 0) ? (uint32_t)delta : 0;
+
+        // 脉冲周期估计（第一个间隔含加速段，丢弃）
+        if (done != last_done)
         {
-            ESP_LOGI(TAG, "✅ Hall target reached: %lu pulses", current_pulses);
+            int64_t now_us = esp_timer_get_time();
+            if (t_prev_pulse_us != 0)
+            {
+                float dt = (float)(now_us - t_prev_pulse_us);
+                if (dt > 0.0f && dt < 5000000.0f)
+                {
+                    period_us = 0.7f * period_us + 0.3f * dt;
+                    last_dt_us = dt;
+                }
+            }
+            t_prev_pulse_us = now_us;
+            last_done = done;
+            last_progress_ms = (uint32_t)(now_us / 1000);
+            if (done >= whole && t_whole_us == 0)
+                t_whole_us = now_us;
+        }
+
+        // 整脉冲到了 → 判断小数余量的时间是否跑够
+        if (done >= whole)
+        {
+            bool finished = false;
+
+            if (frac <= 0.0f)
+            {
+                finished = true;
+            }
+            else
+            {
+                if (t_whole_us == 0)
+                    t_whole_us = esp_timer_get_time();
+
+                // 末段按"当前实际速度"（最近一次实测间隔）折算余量时间
+                float frac_period = (last_dt_us > 0.0f) ? last_dt_us : period_us;
+                if ((float)(esp_timer_get_time() - t_whole_us) >= frac * frac_period)
+                    finished = true;
+            }
+
+            if (finished)
+            {
+                stop_and_learn();
+                s_period_us = period_us;
+                ESP_LOGI(TAG, "reach: %lu pulses (%.1fcm) coast=%.2f",
+                         (unsigned long)done, (float)done / PULSES_PER_CM, s_coast_pulses);
+                return true;
+            }
+        }
+
+        // 剩最后 1 个脉冲 → 降速，减小惯性冲过
+        if (!braking && (done + 1) >= whole)
+        {
+            braking = true;
+            motor_boost_set_target_pwm(approach_pwm);
+        }
+
+        // 霍尔无信号保护（制动段速度低，放宽超时）
+        uint32_t lost_timeout = braking ? (HALL_LOST_TIMEOUT_MS * 3U) : HALL_LOST_TIMEOUT_MS;
+        if ((esp_timer_get_time() / 1000) - last_progress_ms > lost_timeout)
+        {
             motor_boost_stop();
-            vTaskDelay(pdMS_TO_TICKS(100));
-            return true;
+            ESP_LOGE(TAG, "HALL NO SIGNAL! %lu/%lu pulses, abort",
+                     (unsigned long)done, (unsigned long)whole);
+            return false;
         }
 
         // 检查步骤总时间
         uint32_t elapsed = (esp_timer_get_time() / 1000) - step_start_time;
         if (elapsed >= (uint32_t)duration_sec * 1000)
         {
-            ESP_LOGW(TAG, "⏰ Step duration reached! %lu/%lu pulses, %lu ms",
-                     current_pulses, target_pulses, elapsed);
+            ESP_LOGW(TAG, "Step duration reached! %lu/%lu pulses, %lu ms",
+                     (unsigned long)done, (unsigned long)whole, elapsed);
             motor_boost_stop();
-            vTaskDelay(pdMS_TO_TICKS(100));
             return false;
         }
     }
@@ -443,12 +702,20 @@ static bool move_once_with_hall(bool is_forward, uint32_t target_pulses, uint16_
  *============================================================================*/
 static bool wait_for_load_detection(uint16_t speed)
 {
-    ESP_LOGI(TAG, "Waiting for load (current > %.2fA)...", CURRENT_THRESHOLD_A);
+    ESP_LOGI(TAG, "Homing: waiting for load (current > %.2fA)...", CURRENT_THRESHOLD_A);
 
     // 先正向低速转动 (经 motor_boost, 开环)
-    motor_boost_smooth_switch(true, 0.0f, 300);
-    motor_boost_set_target_pwm(speed);
-    motor_boost_start();
+    motor_start_dir(true, speed);
+
+    // 电流采样自检：转起来后仍读不到电流 → 采样链路失效，放弃归位，避免盲推
+    vTaskDelay(pdMS_TO_TICKS(300));
+    float probe = bat_adc_get_current_a();
+    if (probe < (CURRENT_THRESHOLD_A * 0.2f))
+    {
+        motor_boost_stop();
+        ESP_LOGE(TAG, "Current sense invalid (%.3fA), skip homing", probe);
+        return true;
+    }
 
     uint32_t start_time = esp_timer_get_time() / 1000;
 
@@ -486,26 +753,35 @@ static bool wait_for_load_detection(uint16_t speed)
 /*==============================================================================
  * 核心函数: 执行单个步骤 (霍尔控制 + 电流检测 + 超时保护)
  *============================================================================*/
-static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed)
+static void do_reciprocating_motion(const mode_step_t *step, uint16_t a_cm10, uint16_t b_cm10, uint16_t speed)
 {
     if (!step || !is_running)
     {
         return;
     }
 
-    uint32_t pulses_to_a = step->origin_to_a;
-    uint32_t pulses_to_b = step->origin_to_b;
+    // 0.1cm 行程为权威源；为 0 时回退到脉冲字段（兼容未知模式）
+    float stroke_fwd = a_cm10 ? cm10_to_pulses(a_cm10) : (float)step->origin_to_a;
+    float stroke_rev = b_cm10 ? cm10_to_pulses(b_cm10) : (float)step->origin_to_b;
 
-    ESP_LOGI(TAG, "========================================");
-    ESP_LOGI(TAG, "Step %d: A=%lu pulses, B=%lu pulses", step->step, pulses_to_a, pulses_to_b);
-    ESP_LOGI(TAG, "Duration: %d sec, Speed: %s(%d)", step->duration_sec, get_speed_name(speed), speed);
-    ESP_LOGI(TAG, "========================================");
+    if (a_cm10 > 0)
+        ESP_LOGI(TAG, "Step %d: FWD=%.1fcm REV=%.1fcm (%.2f/%.2f pulses), %ds, %s(%d)",
+                 step->step, stroke_fwd / PULSES_PER_CM, stroke_rev / PULSES_PER_CM,
+                 stroke_fwd, stroke_rev, step->duration_sec, get_speed_name(speed), speed);
+    else
+        ESP_LOGI(TAG, "Step %d: A=%lu B=%lu pulses, %ds, %s(%d)",
+                 step->step, step->origin_to_a, step->origin_to_b,
+                 step->duration_sec, get_speed_name(speed), speed);
 
-    // 1. 等待负载检测
-    if (!wait_for_load_detection(speed))
+    // 往复机构 A、B 不相等 → 每个循环净漂移，先告警
+    if (stroke_rev != stroke_fwd)
     {
-        return;
+        ESP_LOGW(TAG, "Step %d: A!=B, drift %.1fcm per cycle",
+                 step->step, (stroke_fwd - stroke_rev) / PULSES_PER_CM);
     }
+
+    // 1. 记录步骤起点（结束时回到这里，避免下一步起点漂移）
+    int32_t step_start_count = sensor_get_count();
 
     // 2. 记录步骤开始时间
     uint32_t step_start_time = esp_timer_get_time() / 1000;
@@ -515,7 +791,7 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed)
     snprintf(start_msg, sizeof(start_msg), "Step%d Start", step->step);
     send_motion_status(current_conn_handle, start_msg);
 
-    // 3. 循环: A ↔ B，直到步骤总时间到，或被停止
+    // 3. 循环: 正程 ↔ 反程，直到步骤总时间到，或被停止
     while (is_running)
     {
         esp_task_wdt_reset();
@@ -524,25 +800,43 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed)
         uint32_t elapsed = (esp_timer_get_time() / 1000) - step_start_time;
         if (elapsed >= (uint32_t)step->duration_sec * 1000)
         {
-            ESP_LOGI(TAG, "⏰ Step duration completed (%lu ms)", elapsed);
+            ESP_LOGI(TAG, "Step duration completed (%lu ms)", elapsed);
             break;
         }
 
-        uint32_t target = go_to_a ? pulses_to_a : pulses_to_b;
+        float target = go_to_a ? stroke_fwd : stroke_rev;
 
-        // 单次运动：霍尔达标返回 true，步骤时间到返回 false
-        if (!move_once_with_hall(go_to_a, target, speed, step_start_time, step->duration_sec))
+        // 单程运动：达标返回 true，超时/停止/无信号返回 false
+        if (!move_distance(go_to_a, target, speed, step_start_time, step->duration_sec))
         {
             break;
         }
 
         // 换向
         go_to_a = !go_to_a;
-        vTaskDelay(pdMS_TO_TICKS(150));
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 
-    // 4. 步骤结束
+    // 4. 步骤结束：把位置补回步骤起点（被用户停止时不回位）
     motor_boost_stop();
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    if (is_running)
+    {
+        int32_t net = sensor_get_count() - step_start_count;
+        if (net >= 1 || net <= -1)
+        {
+            ESP_LOGI(TAG, "Restore to step origin: %ld pulses (%.1fcm)",
+                     (long)net, (float)net / PULSES_PER_CM);
+
+            uint32_t t0 = esp_timer_get_time() / 1000;
+            bool fwd = (net < 0);
+            float dist = (float)((net < 0) ? -net : net);
+            if (!move_distance(fwd, dist, speed, t0, 30))
+                ESP_LOGW(TAG, "Position restore incomplete");
+        }
+    }
+
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "Step %d COMPLETED", step->step);
     ESP_LOGI(TAG, "========================================");
@@ -550,6 +844,27 @@ static void do_reciprocating_motion(const mode_step_t *step, uint16_t speed)
 /*==============================================================================
  * 单步任务
  *============================================================================*/
+/* 参数异常时统一回收任务 */
+static void abort_motion_task(void *arg)
+{
+    ESP_LOGE(TAG, "current_mode is NULL");
+    vPortFree(arg);
+    esp_task_wdt_delete(NULL);
+    vTaskDelete(NULL);
+}
+
+/* 任务正常结束：清状态、释放参数、删除自身 */
+static void finish_motion_task(void *arg)
+{
+    is_running = false;
+    current_mode = NULL;
+    motion_task_handle = NULL;
+
+    vPortFree(arg);
+    esp_task_wdt_delete(NULL);
+    vTaskDelete(NULL);
+}
+
 static void step_task(void *arg)
 {
     esp_task_wdt_add(NULL);
@@ -561,30 +876,25 @@ static void step_task(void *arg)
     const motion_mode_t *mode = current_mode;
     if (!mode)
     {
-        ESP_LOGE(TAG, "current_mode is NULL");
-        vPortFree(arg);
-        esp_task_wdt_delete(NULL);
-        vTaskDelete(NULL);
+        abort_motion_task(arg);
         return;
     }
 
     const mode_step_t *step = &mode->steps[step_index];
 
-    ESP_LOGI(TAG, "=== [%s] Step %d Start ===", mode->name, step->step);
-    ESP_LOGI(TAG, "   A=%lu pulses, B=%lu pulses, Duration=%ds, Speed=%s(%d)", step->origin_to_a, step->origin_to_b,
-             step->duration_sec, get_speed_name(speed), speed);
+    uint16_t a_cm10 = 0, b_cm10 = 0;
+    get_stroke_cm(mode, step_index, &a_cm10, &b_cm10);
 
-    do_reciprocating_motion(step, speed);
+    ESP_LOGI(TAG, "=== [%s] Step %d Start ===", mode->name, step->step);
+
+    // 单步模式也只归位一次，随后进入纯往复
+    wait_for_load_detection(speed);
+
+    do_reciprocating_motion(step, a_cm10, b_cm10, speed);
 
     ESP_LOGI(TAG, "=== [%s] Step %d Completed ===", mode->name, step->step);
 
-    is_running = false;
-    current_mode = NULL;
-    motion_task_handle = NULL;
-
-    vPortFree(arg);
-    esp_task_wdt_delete(NULL);
-    vTaskDelete(NULL);
+    finish_motion_task(arg);
 }
 
 /*==============================================================================
@@ -601,17 +911,17 @@ static void full_mode_task(void *arg)
     const motion_mode_t *mode = current_mode;
     if (!mode)
     {
-        ESP_LOGE(TAG, "current_mode is NULL");
-        vPortFree(arg);
-        esp_task_wdt_delete(NULL);
-        vTaskDelete(NULL);
+        abort_motion_task(arg);
         return;
     }
 
     ESP_LOGI(TAG, "=== [%s] Full Mode Start ===", mode->name);
     ESP_LOGI(TAG, "Total steps: %d, Speed: %s(%d)", mode->step_count, get_speed_name(speed), speed);
 
-    for (int i = 0; i < mode->step_count && i < 16; i++)
+    // 整个模式只在开头归位一次；每个步骤结束会自己回到步骤起点
+    wait_for_load_detection(speed);
+
+    for (int i = 0; i < mode->step_count; i++)
     {
         if (!is_running)
         {
@@ -620,10 +930,13 @@ static void full_mode_task(void *arg)
         }
 
         const mode_step_t *step = &mode->steps[i];
-        ESP_LOGI(TAG, "--- Step %d/%d: A=%lu pulses, B=%lu pulses, %ds ---", i + 1, mode->step_count, step->origin_to_a,
-                 step->origin_to_b, step->duration_sec);
 
-        do_reciprocating_motion(step, speed);
+        uint16_t a_cm10 = 0, b_cm10 = 0;
+        get_stroke_cm(mode, (uint8_t)i, &a_cm10, &b_cm10);
+
+        ESP_LOGI(TAG, "--- Step %d/%d ---", i + 1, mode->step_count);
+
+        do_reciprocating_motion(step, a_cm10, b_cm10, speed);
 
         if (!is_running)
         {
@@ -631,14 +944,13 @@ static void full_mode_task(void *arg)
             break;
         }
 
-        if (is_running && i < mode->step_count - 1)
+        if (i < mode->step_count - 1)
         {
             ESP_LOGI(TAG, "Pausing before next step...");
             motor_boost_stop();
-            for (int j = 0; j < 1; j++)
+
+            if (is_running)
             {
-                if (!is_running)
-                    break;
                 esp_task_wdt_reset();
                 vTaskDelay(pdMS_TO_TICKS(1000));
             }
@@ -660,13 +972,7 @@ static void full_mode_task(void *arg)
     }
 
     motor_boost_stop();
-    is_running = false;
-    current_mode = NULL;
-    motion_task_handle = NULL;
-
-    vPortFree(arg);
-    esp_task_wdt_delete(NULL);
-    vTaskDelete(NULL);
+    finish_motion_task(arg);
 }
 
 /*==============================================================================
@@ -683,6 +989,31 @@ const motion_mode_t *motion_mode_get(uint8_t mode_id)
         }
     }
     return NULL;
+}
+
+/* 统一创建运动任务（单步/整模式共用） */
+static bool start_motion_task(TaskFunction_t fn, const char *name, uint16_t p0, uint16_t p1)
+{
+    uint16_t *params = (uint16_t *)pvPortMalloc(2 * sizeof(uint16_t));
+    if (!params)
+    {
+        ESP_LOGE(TAG, "Memory alloc failed");
+        is_running = false;
+        current_mode = NULL;
+        return false;
+    }
+    params[0] = p0;
+    params[1] = p1;
+
+    if (xTaskCreate(fn, name, 8192, params, 3, &motion_task_handle) != pdPASS)
+    {
+        ESP_LOGE(TAG, "Task create failed");
+        is_running = false;
+        current_mode = NULL;
+        vPortFree(params);
+        return false;
+    }
+    return true;
 }
 
 bool motion_mode_start_step(uint8_t mode_id, uint8_t step_index, uint16_t speed)
@@ -710,31 +1041,10 @@ bool motion_mode_start_step(uint8_t mode_id, uint8_t step_index, uint16_t speed)
     speed = get_valid_speed(speed, mode->steps[step_index].default_speed);
     is_running = true;
 
-    uint16_t *params = (uint16_t *)pvPortMalloc(4);
-    if (!params)
-    {
-        ESP_LOGE(TAG, "Memory alloc failed");
-        is_running = false;
-        current_mode = NULL;
-        return false;
-    }
-    params[0] = step_index;
-    params[1] = speed;
-
     char task_name[16];
     snprintf(task_name, sizeof(task_name), "M%dS%d", mode_id, step_index + 1);
 
-    BaseType_t rc = xTaskCreate(step_task, task_name, 8192, params, 3, &motion_task_handle);
-    if (rc != pdPASS)
-    {
-        ESP_LOGE(TAG, "Task create failed");
-        is_running = false;
-        current_mode = NULL;
-        vPortFree(params);
-        return false;
-    }
-
-    return true;
+    return start_motion_task(step_task, task_name, step_index, speed);
 }
 
 bool motion_mode_start_full(uint8_t mode_id, uint16_t speed)
@@ -752,39 +1062,14 @@ bool motion_mode_start_full(uint8_t mode_id, uint16_t speed)
         return false;
     }
 
-    if (speed == 0)
-    {
-        speed = mode->steps[0].default_speed;
-    }
-    speed = get_valid_speed(speed, mode->steps[0].default_speed);
-
     current_mode = mode;
+    speed = get_valid_speed(speed, mode->steps[0].default_speed);   /* 0 → 默认速度 */
     is_running = true;
-
-    uint16_t *params = (uint16_t *)pvPortMalloc(sizeof(uint16_t));
-    if (!params)
-    {
-        ESP_LOGE(TAG, "Memory alloc failed");
-        is_running = false;
-        current_mode = NULL;
-        return false;
-    }
-    *params = speed;
 
     char task_name[16];
     snprintf(task_name, sizeof(task_name), "M%dFull", mode_id);
 
-    BaseType_t rc = xTaskCreate(full_mode_task, task_name, 8192, params, 3, &motion_task_handle);
-    if (rc != pdPASS)
-    {
-        ESP_LOGE(TAG, "Task create failed");
-        is_running = false;
-        current_mode = NULL;
-        vPortFree(params);
-        return false;
-    }
-
-    return true;
+    return start_motion_task(full_mode_task, task_name, speed, 0);
 }
 
 void motion_mode_stop(void)
@@ -935,8 +1220,6 @@ bool motion_mode_set_running_speed(uint16_t speed)
     }
 
     motor_boost_set_target_pwm(speed);
-    requested_speed = speed;
-    speed_change_requested = true;
 
     ESP_LOGI(TAG, "Speed change requested: %s(%d)", get_speed_name(speed), speed);
     return true;

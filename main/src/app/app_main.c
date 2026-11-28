@@ -1,8 +1,6 @@
 #include "common.h"
 #include "app_init.h"
-#include "motor_boost.h"
-#include "ir_safety.h"
-
+#include "sensor.h"
 #undef TAG
 #define TAG "APP_MAIN"
 
@@ -16,10 +14,7 @@ void app_main(void)
 
     while (1)
     {
-        motor_boost_status_t st;
-        motor_boost_get_status(&st);
-        ESP_LOGI(TAG, "rpm=%.1f pwm=%u I=%.3fA run=%d",
-                 st.actual_rpm, st.current_pwm, st.current_a, st.is_running);
+        sensor_print_hall_level(); // ⭐ 加这一行，打印 HA/HB/HC + count + rpm
 
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
