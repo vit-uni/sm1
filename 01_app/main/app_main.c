@@ -15,7 +15,8 @@ void app_main(void)
 
     while (1)
     {
-        sensor_print_hall_level(); // ⭐ 加这一行，打印 HA/HB/HC + count + rpm
+        ESP_LOGI(TAG, "main alive"); // 心跳：确认主循环是否活着
+        sensor_print_hall_level();   // ⭐ 加这一行，打印 HA/HB/HC + count + rpm
 
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

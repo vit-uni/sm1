@@ -2,7 +2,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 
-/* 按键状态机 */
+/* 按键状态机（唯一按键） */
 typedef struct
 {
     gpio_num_t gpio;
@@ -10,7 +10,7 @@ typedef struct
     bool pressed_flag;  // 单次触发标志
 } key_t;
 
-static key_t keys[3];
+static key_t key;
 
 static void key_init_gpio(gpio_num_t gpio)
 {
@@ -26,47 +26,36 @@ static void key_init_gpio(gpio_num_t gpio)
 void key_init(void)
 {
     key_init_gpio(KEY_POWER_GPIO);
-    key_init_gpio(KEY_LED_GPIO);
-    key_init_gpio(KEY_RGB_GPIO);
 
-    keys[0].gpio = KEY_POWER_GPIO;
-    keys[0].last_level = 1;
-    keys[0].pressed_flag = false;
-
-    keys[1].gpio = KEY_LED_GPIO;
-    keys[1].last_level = 1;
-    keys[1].pressed_flag = false;
-
-    keys[2].gpio = KEY_RGB_GPIO;
-    keys[2].last_level = 1;
-    keys[2].pressed_flag = false;
+    key.gpio = KEY_POWER_GPIO;
+    key.last_level = 1;
+    key.pressed_flag = false;
 }
 
 /* 内部：非阻塞按键扫描 */
-static bool key_scan(key_t *key)
+static bool key_scan(key_t *k)
 {
-    uint8_t now = gpio_get_level(key->gpio);
-    // 只在电平变化时打印，避免刷屏
-    if (now != key->last_level)
+    uint8_t now = gpio_get_level(k->gpio);
+    if (now != k->last_level)
     {
-        ESP_LOGI("KEY", "GPIO%d level=%d", key->gpio, now);
+        ESP_LOGI("KEY", "GPIO%d level=%d", k->gpio, now);
     }
     /* 下降沿：1 → 0（刚按下） */
-    if (key->last_level == 1 && now == 0)
+    if (k->last_level == 1 && now == 0)
     {
-        key->pressed_flag = true;
+        k->pressed_flag = true;
     }
 
-    key->last_level = now;
-    return key->pressed_flag;
+    k->last_level = now;
+    return k->pressed_flag;
 }
 
 /* 取走“按下事件”，自动清除标志 */
-static bool key_consume(key_t *key)
+static bool key_consume(key_t *k)
 {
-    if (key->pressed_flag)
+    if (k->pressed_flag)
     {
-        key->pressed_flag = false;
+        k->pressed_flag = false;
         return true;
     }
     return false;
@@ -74,18 +63,11 @@ static bool key_consume(key_t *key)
 
 bool key_power_pressed(void)
 {
-    key_scan(&keys[0]);
-    return key_consume(&keys[0]);
+    key_scan(&key);
+    return key_consume(&key);
 }
 
-bool key_led_pressed(void)
+int key_power_level(void)
 {
-    key_scan(&keys[1]);
-    return key_consume(&keys[1]);
-}
-
-bool key_rgb_pressed(void)
-{
-    key_scan(&keys[2]);
-    return key_consume(&keys[2]);
+    return gpio_get_level(KEY_POWER_GPIO);
 }

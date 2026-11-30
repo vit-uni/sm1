@@ -1,6 +1,7 @@
 #ifndef BEEP_H
 #define BEEP_H
 
+#include <stdint.h>
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 
@@ -18,5 +19,8 @@ void beep_deinit(void);
 void beep_tone(double freq, int duration_ms);
 void beep_play_twinkle(void);
 void beep_play_poweroff(void);
+void beep_play_boot(void);      /* 开机提示音：短促“嘀嘀嘀嘀嘀嘀” */
+void beep_on(uint32_t freq);    /* 长响（非阻塞，直到 beep_off） */
+void beep_off(void);            /* 停止长响 */
 
 #endif /* BEEP_H */

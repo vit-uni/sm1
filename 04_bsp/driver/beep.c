@@ -124,3 +124,26 @@ void beep_play_poweroff(void)
         vTaskDelay(pdMS_TO_TICKS(80));
     }
 }
+
+void beep_play_boot(void)
+{
+    ESP_LOGI(TAG, "播放开机提示音：嘀嘀嘀嘀嘀嘀");
+    for (int i = 0; i < 6; i++)
+    {
+        beep_tone(1200.0, 120);
+        vTaskDelay(pdMS_TO_TICKS(120));
+    }
+}
+
+void beep_on(uint32_t freq)
+{
+    ledc_set_freq(BEEP_LEDC_MODE, BEEP_LEDC_TIMER, freq);
+    ledc_set_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL, BEEP_DUTY_50PCT);
+    ledc_update_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL);
+}
+
+void beep_off(void)
+{
+    ledc_set_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL, 0);
+    ledc_update_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL);
+}

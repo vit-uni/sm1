@@ -4,7 +4,6 @@
 #include "device_init.h"
 #include "middleware_init.h"
 #include "service_init.h"
-#include "app_ws2812.h"
 #include "sensor.h"
 
 #undef TAG
@@ -22,8 +21,6 @@ void app_init(void)
 #if HALL_CAL_ON_BOOT
     hall_cal_start();
 #endif
-
-    app_ws2812_show_default();
 
     service_init();
     middleware_init();

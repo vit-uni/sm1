@@ -50,6 +50,14 @@ void ir_safety_task(void *param)
     while (1)
     {
         int level = gpio_get_level(IR_SAFETY_GPIO);
+
+        /* 电平变化打印：用于确认传感器触发电平（挡手/移开时观察） */
+        if (level != last_level)
+        {
+            ESP_LOGI(TAG, "level changed: %d -> %d", last_level, level);
+            last_level = level;
+        }
+
         bool is_obstacle = (level == 1);
         if (is_obstacle && !last_obstacle)
         {
