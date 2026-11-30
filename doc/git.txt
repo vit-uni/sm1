@@ -1,0 +1,2 @@
+在 PS D:\yangli\Projects\SM01> 下执行即可
+git clone https://github.com/vit-uni/sm1.git "D:\yangli\Projects\SM01\04_Software\01_Source_Code\sm0"

@@ -1,8 +1,15 @@
-# The following lines of boilerplate have to be in your project's
-# CMakeLists in this exact order for cmake to work correctly
 cmake_minimum_required(VERSION 3.16)
 
+set(EXTRA_COMPONENT_DIRS
+    00_common
+    01_app
+    01_app/main
+    02_service
+    03_middleware
+    04_bsp
+    05_hal
+    06_test
+)
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-# "Trim" the build. Include the minimal set of components, main, and anything it depends on.
-idf_build_set_property(MINIMAL_BUILD ON)
-project(NimBLE_GATT_Server)
+project(sm1)

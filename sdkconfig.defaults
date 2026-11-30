@@ -1,6 +1,5 @@
+# sm1 目标芯片 esp32s3（idf.py set-target esp32s3）
+# 蓝牙配网 + NimBLE 协议栈，取自 sm0/sdkconfig.defaults
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n
-
-CONFIG_BLINK_LED_GPIO=y
-CONFIG_BLINK_GPIO=8
