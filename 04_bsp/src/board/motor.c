@@ -24,6 +24,15 @@
 #define MOTOR_DIR_PIN GPIO_NUM_37
 #define MOTOR_SPEED_PIN GPIO_NUM_38
 
+/* 电机电源使能：B_EN -> R2 -> Q1(NPN) -> Q2(PMOS 高边开关)，高电平使能
+ * 注意：GPIO36 属于 ESP32-S3 的 SPI0/PSRAM 保留脚组(35~37)，
+ *       若模组为 Octal PSRAM 则不可用作 GPIO；本板方向脚也用 GPIO37，故实际可用。 */
+#define MOTOR_PWR_EN_PIN GPIO_NUM_36
+
+/* 硬件联调开关：1 = 上电直接使能驱动板供电（跳过按键开机流程），
+ * 用于区分"软件没输出"与"硬件没导通"。正常发布请改回 0。 */
+#define MOTOR_PWR_FORCE_ON_AT_BOOT 1
+
 /*==============================================================================
  * PWM配置
  *============================================================================*/
@@ -88,9 +97,32 @@ void motor_init(void)
 {
     ESP_LOGI(TAG, "Initializing motor...");
 
+    /* 电机电源使能脚：上电默认关断，由应用层开机时使能 */
+    gpio_config_t pwr_conf = {
+        .pin_bit_mask = 1ULL << MOTOR_PWR_EN_PIN,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE, /* 未驱动时确保 NPN 截止 */
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&pwr_conf));
+    gpio_set_level(MOTOR_PWR_EN_PIN, 0);
+
+#if MOTOR_PWR_FORCE_ON_AT_BOOT
+    gpio_set_level(MOTOR_PWR_EN_PIN, 1);
+    ESP_LOGW(TAG, "DEBUG: motor power forced ON at boot, GPIO%d=%d", MOTOR_PWR_EN_PIN,
+             gpio_get_level(MOTOR_PWR_EN_PIN));
+#endif
+
     gpio_reset_pin(MOTOR_DIR_PIN);
     gpio_set_direction(MOTOR_DIR_PIN, GPIO_MODE_OUTPUT);
-    gpio_set_level(MOTOR_DIR_PIN, 0);
+
+    /* 方向引脚必须与 current_dir 对齐：
+     * motor_control() 仅在 dir != current_dir 时才设置方向引脚，
+     * 若这里保持低电平而 current_dir 初始已是 FORWARD，
+     * 首次 FORWARD 会漏设方向（引脚仍为低电平），表现为电机不转或反向顶死。 */
+    motor_set_direction(MOTOR_FORWARD);
+    current_dir = MOTOR_FORWARD;
 
     ledc_timer_config_t timer_conf = {.speed_mode = PWM_SPEED_MODE,
                                       .timer_num = PWM_TIMER,
@@ -109,6 +141,12 @@ void motor_init(void)
 
     motor_control(MOTOR_FORWARD, 0);
     ESP_LOGI(TAG, "Motor initialized");
+}
+
+void motor_power_enable(bool en)
+{
+    gpio_set_level(MOTOR_PWR_EN_PIN, en ? 1 : 0);
+    ESP_LOGI(TAG, "Motor power %s", en ? "ON" : "OFF");
 }
 
 void motor_control(motor_direction_t dir, uint16_t speed)

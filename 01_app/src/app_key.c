@@ -4,6 +4,10 @@
 #include "beep.h"
 #include "ws2812.h"
 #include "ir_safety.h"
+#include "motor.h"
+#include "motor_boost.h"
+#include "motion_mode.h"
+#include "test.h"
 
 #undef TAG
 #define TAG "APP_KEY"
@@ -87,6 +91,41 @@ void app_key_task(void *param)
 
     while (1)
     {
+#if IR_ALARM_ENABLE
+        /* ===== 红外安全：任何状态下立即停止所有运动 ===== */
+        if (ir_safety_is_obstacle())
+        {
+            if (!ir_alarm)
+            {
+                ir_alarm = true;
+
+                /* 必须先停 test_ab：它的任务内部会持续下发 PWM，
+                 * 只停 motor 会在下一个周期被重新驱动 */
+                test_ab_stop();
+                motion_mode_stop();
+                motor_boost_stop();
+
+                if (state == PWR_ON)
+                {
+                    ws2812_set_all(C_RED_R, C_RED_G, C_RED_B);
+                    ws2812_refresh();
+                    beep_on(1000);
+                }
+                ESP_LOGW(TAG, "IR alarm ON, motion stopped");
+            }
+        }
+        else if (ir_alarm)
+        {
+            ir_alarm = false;
+            beep_off();
+            if (state == PWR_ON)
+            {
+                led_show_on();
+            }
+            ESP_LOGI(TAG, "IR alarm cleared");
+        }
+#endif
+
         switch (state)
         {
         case PWR_OFF:
@@ -99,6 +138,7 @@ void app_key_task(void *param)
             break;
 
         case PWR_BOOTING:
+            motor_power_enable(true);                   /* 使能电机供电 */
             ws2812_set_all(C_SKY_R, C_SKY_G, C_SKY_B); /* 6 灯天蓝 */
             ws2812_refresh();
             beep_play_boot();                           /* 嘀嘀嘀嘀嘀嘀 */
@@ -109,28 +149,6 @@ void app_key_task(void *param)
             break;
 
         case PWR_ON:
-#if IR_ALARM_ENABLE
-            /* 红外触发：6 灯红 + 蜂鸣长响，直到消除 */
-            if (ir_safety_is_obstacle())
-            {
-                if (!ir_alarm)
-                {
-                    ws2812_set_all(C_RED_R, C_RED_G, C_RED_B);
-                    ws2812_refresh();
-                    beep_on(1000);
-                    ir_alarm = true;
-                    ESP_LOGW(TAG, "IR alarm ON");
-                }
-            }
-            else if (ir_alarm)
-            {
-                beep_off();
-                led_show_on();
-                ir_alarm = false;
-                ESP_LOGI(TAG, "IR alarm cleared");
-            }
-#endif
-
             /* 长按 2S 关机 */
             if (key_power_level() == 0 && key_hold(LONG_PRESS_MS))
             {
@@ -142,12 +160,19 @@ void app_key_task(void *param)
 
         case PWR_SHUTDOWN:
             beep_off();
+
+            /* 断电前先停所有运动，避免带载断电 */
+            test_ab_stop();
+            motion_mode_stop();
+            motor_boost_stop();
+
             ws2812_set_all(C_RED_R, C_RED_G, C_RED_B); /* 6 灯红 */
             ws2812_refresh();
             vTaskDelay(pdMS_TO_TICKS(SHUTDOWN_MS));
-            ws2812_clear();                            /* 全灭 = 下电成功 */
+            ws2812_clear();                            /* 全灭 */
+            motor_power_enable(false);                 /* 断开电机供电 = 下电成功 */
             ir_alarm = false;
-            ESP_LOGI(TAG, "shutdown done -> OFF");
+            ESP_LOGI(TAG, "shutdown done -> OFF, motor power off");
             state = PWR_OFF;
             break;
         }

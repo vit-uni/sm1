@@ -5,8 +5,9 @@
  * @date 2024-2025
  *
  * 运动轨迹：
- *   原点 --前进8s--> A点 --后退8s--> 原点 --前进8s--> A点 ...
+ *   原点 --前进5s--> A点 --后退5s--> 原点 --前进5s--> A点 ...
  *   （无限循环，直到收到 STOP 指令）
+ *   注意：行程由时间控制，不依赖霍尔计数
  */
 
 #include "test.h"
@@ -323,7 +324,7 @@ void test_ab_task(void *arg)
             loop_count++;
             ESP_LOGI(TAG, "===== Loop %lu =====", loop_count);
 
-            // ---------- 原点 → A（前进 8s）----------
+            // ---------- 原点 → A（前进 5s）----------
             test_ab_set_state(TEST_AB_FORWARD);
             ESP_LOGI(TAG, "[Loop %lu] FORWARD: Origin -> A (%lu ms)", loop_count, TEST_AB_MOVE_MS);
 
@@ -340,7 +341,7 @@ void test_ab_task(void *arg)
             if (!is_running)
                 break;
 
-            // ---------- A → 原点（后退 8s）----------
+            // ---------- A → 原点（后退 5s）----------
             test_ab_set_state(TEST_AB_BACKWARD);
             ESP_LOGI(TAG, "[Loop %lu] BACKWARD: A -> Origin (%lu ms)", loop_count, TEST_AB_MOVE_MS);
 
