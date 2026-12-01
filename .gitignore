@@ -6,3 +6,6 @@ dependencies.lock
 *.pyc
 .DS_Store
 build.bak_esp32/
+
+# 本地文档目录，不上传远程仓库
+mydoc/

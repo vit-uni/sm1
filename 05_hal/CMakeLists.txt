@@ -1,3 +1,3 @@
-idf_component_register(SRCS "hal_init.c"
-                       INCLUDE_DIRS "."
-                       REQUIRES driver)
+idf_component_register(SRCS "src/hal_init.c" "src/bsp_i2c.c"
+                       INCLUDE_DIRS "." "inc"
+                       REQUIRES esp_driver_i2c esp_driver_gpio log)
