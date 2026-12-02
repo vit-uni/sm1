@@ -39,8 +39,8 @@ extern "C" {
  *   - glitch_ignore_cnt=7 用于滤除总线毛刺（约 7 个 APB 周期）。
  * ========================================================================== */
 #define HAL_I2C_PORT        0             /* 使用的 I2C 控制器编号（I2C_NUM_0） */
-#define HAL_I2C_SCL_GPIO    GPIO_NUM_41   /* SCL 引脚，TODO: 待硬件确认 */
-#define HAL_I2C_SDA_GPIO    GPIO_NUM_42   /* SDA 引脚，TODO: 待硬件确认 */
+#define HAL_I2C_SCL_GPIO    GPIO_NUM_5   /* SCL 引脚，TODO: 待硬件确认 */
+#define HAL_I2C_SDA_GPIO    GPIO_NUM_6   /* SDA 引脚，TODO: 待硬件确认 */
 #define HAL_I2C_CLK_HZ      100000        /* 总线速率 100kHz（IP2366 建议 100k~200k） */
 #define HAL_I2C_TIMEOUT_MS  100           /* 单次事务超时（ms），仅兜底总线异常 */
 

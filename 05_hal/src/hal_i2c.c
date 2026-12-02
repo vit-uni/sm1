@@ -121,17 +121,17 @@ esp_err_t hal_i2c_init(void)
     }
 
     i2c_master_bus_config_t bus_cfg = {
-        .i2c_port = HAL_I2C_PORT,
-        .sda_io_num = HAL_I2C_SDA_GPIO,
-        .scl_io_num = HAL_I2C_SCL_GPIO,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .intr_priority = 0,
-        .trans_queue_depth = 0,
-        .flags.enable_internal_pullup = 1,
+        .i2c_port = HAL_I2C_PORT,             /* 控制器编号：0 = I2C_NUM_0（S3 有 I2C0/I2C1 两组） */
+        .sda_io_num = HAL_I2C_SDA_GPIO,       /* 数据线：GPIO6，宏定义在 hal_i2c.h，改板只改那一处 */
+        .scl_io_num = HAL_I2C_SCL_GPIO,       /* 时钟线：GPIO5，同上 */
+        .clk_source = I2C_CLK_SRC_DEFAULT,    /* 时钟源：APB（默认），100kHz 定时精度由它保证 */
+        .glitch_ignore_cnt = 7,               /* 毛刺过滤：窄于 7 个 APB 周期的脉冲视为干扰丢弃 */
+        .intr_priority = 0,                   /* 中断优先级：0 = 交给驱动自动选（1~3） */
+        .trans_queue_depth = 0,               /* 事务队列深度：0 = 同步阻塞模式，一问一答无需队列 */
+        .flags.enable_internal_pullup = 1,    /* 内部上拉：1 = 开启，兼容未焊外部 4.7k 上拉的样机 */
     };
 
-    esp_err_t ret = i2c_new_master_bus(&bus_cfg, &s_bus);
+    esp_err_t ret = i2c_new_master_bus(&bus_cfg, &s_bus);       //ESP-IDF 总线创建
     if (ret != ESP_OK) {
         s_bus = NULL;
         ESP_LOGE(TAG, "bus init failed: %s", esp_err_to_name(ret));

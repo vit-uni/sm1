@@ -8,7 +8,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "bsp_motor.h"
-#include "service_motion_mode.h"
 #undef TAG
 #define TAG "IR_SAFETY"
 
@@ -19,6 +18,16 @@
 static volatile bool obstacle_detected = false;
 static volatile int last_level = -1;
 static volatile bool last_obstacle = false;
+static ir_safety_stop_cb_t s_stop_cb = NULL; /* 由上层（02_service）注册的联锁动作 */
+
+/* ============================================================================
+ * 注册联锁回调（由 02_service 在初始化时调用）
+ * ============================================================================ */
+void ir_safety_register_stop_cb(ir_safety_stop_cb_t cb)
+{
+    s_stop_cb = cb;
+    ESP_LOGI(TAG, "stop callback %s", cb ? "registered" : "cleared");
+}
 
 /* ============================================================================
  * 初始化 GPIO
@@ -65,7 +74,10 @@ void ir_safety_task(void *param)
             ESP_LOGW(TAG, "⚠️ Obstacle detected (level=1)");
 #if !IR_TEST_MODE
             motor_emergency_stop();
-            motion_mode_stop();
+            if (s_stop_cb)
+            {
+                s_stop_cb();
+            }
 #endif
         }
         else if (!is_obstacle)

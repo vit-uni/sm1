@@ -7,7 +7,6 @@
 #define BSP_MOTOR_H
 
 #include "common.h"
-#include "service_motion_mode.h" // motion_config_t 在这里定义
 #include <stdbool.h>
 #include <stdint.h>
 

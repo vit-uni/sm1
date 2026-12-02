@@ -1,5 +1,6 @@
 #include "bsp_init.h"
 
+#include "hal_init.h"
 #include "bsp_beep.h"
 #include "bsp_key.h"
 #include "bsp_motor.h"
@@ -15,6 +16,12 @@
 
 void device_init(void)
 {
+    /*
+     * HAL 由 BSP 自己初始化（04_bsp → 05_hal）：入口层不再直接调用 hal_init()，
+     * 依赖方向保持 01_app → 04_bsp → 05_hal，顺序仍在所有器件初始化之前。
+     */
+    hal_init();
+
     /* 初始化顺序与 sm0 app_init_all() 保持一致 */
     beep_init();
     key_init();

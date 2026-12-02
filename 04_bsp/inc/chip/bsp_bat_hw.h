@@ -28,7 +28,7 @@
  * IP2366 手册 I2C 地址：写 0xEA、读 0xEB；换算成 7 位地址为 0x75。
  */
 #define IP2366_I2C_ADDR         0x75
-#define IP2366_INT_GPIO         GPIO_NUM_4   /* TODO: 待硬件确认，I2C 型号 GPIO1 为 INT */
+#define IP2366_INT_GPIO         GPIO_NUM_7   /* TODO: 待硬件确认，I2C 型号 GPIO1 为 INT */
 #define IP2366_INT_ACTIVE_LEVEL 1            /* 手册：唤醒后 INT 拉高，允许 I2C 通信 */
 
 /*
@@ -40,7 +40,7 @@
 #define IP2366_NTC_BETA         3380.0f
 
 /* ---------- 其他 ---------- */
-#define FAN_NTC_GPIO            GPIO_NUM_7
+#define FAN_NTC_GPIO            GPIO_NUM_8
 /* ---------- 电池参数（6S） ---------- */
 #define BAT_CELLS               6
 #define BAT_CAPACITY_MAH        2500.0f
