@@ -43,27 +43,27 @@ typedef struct {
     uint16_t ntc_mv;         /* NTC 引脚电压，mV */
     int16_t  temp_c;         /* 温度，℃；temp_valid=false 时无效 */
     bool     temp_valid;
-} fuel_gauge_status_t;
+} bsp_fuel_gauge_status_t;
 
 /**
  * @brief 初始化电量计设备（内部会初始化 I2C 并探测芯片）
  */
-esp_err_t fuel_gauge_init(void);
+esp_err_t bsp_fuel_gauge_init(void);
 
 /**
  * @brief 电量计芯片是否在线
  */
-bool fuel_gauge_is_present(void);
+bool bsp_fuel_gauge_is_present(void);
 
 /**
  * @brief 读取一次完整电池状态
  */
-esp_err_t fuel_gauge_read_status(fuel_gauge_status_t *st);
+esp_err_t bsp_fuel_gauge_read_status(bsp_fuel_gauge_status_t *st);
 
 /**
  * @brief 读芯片单个寄存器（调试/诊断用）
  */
-esp_err_t fuel_gauge_read_register(uint8_t reg, uint8_t *value);
+esp_err_t bsp_fuel_gauge_read_register(uint8_t reg, uint8_t *value);
 
 #ifdef __cplusplus
 }

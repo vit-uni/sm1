@@ -33,7 +33,7 @@ void device_init(void)
      * 电池管理芯片（当前为 IP2366）走 fuel_gauge 抽象。
      * 芯片不在线时不阻塞启动，电池服务可退回 ADC 电压趋势判断。
      */
-    esp_err_t ret = fuel_gauge_init();
+    esp_err_t ret = bsp_fuel_gauge_init();
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "fuel gauge init failed: %s", esp_err_to_name(ret));
     }

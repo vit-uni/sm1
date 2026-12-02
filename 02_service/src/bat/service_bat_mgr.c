@@ -93,8 +93,8 @@ static void state_machine_step(void)
 {
     float soc = bat_soc_get();
 
-    fuel_gauge_status_t fg;
-    if (fuel_gauge_is_present() && fuel_gauge_read_status(&fg) == ESP_OK) {
+    bsp_fuel_gauge_status_t fg;
+    if (bsp_fuel_gauge_is_present() && bsp_fuel_gauge_read_status(&fg) == ESP_OK) {
         s_charging = fg.charging;
         if (fg.temp_valid) {
             s_temp_c = fg.temp_c;
@@ -250,14 +250,14 @@ esp_err_t bat_mgr_init(void)
     /*
      * ADC 已由 device_init() 初始化；这里只初始化电量计，避免重复创建 ADC 单元。
      */
-    esp_err_t ret = fuel_gauge_init();
+    esp_err_t ret = bsp_fuel_gauge_init();
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "fuel gauge init failed: %s", esp_err_to_name(ret));
     }
 
     s_voltage = bat_adc_get_voltage();
     ESP_LOGI(TAG, "初始化完成: v=%.2fV, fuel_gauge=%s",
-             s_voltage, fuel_gauge_is_present() ? "存在" : "不存在");
+             s_voltage, bsp_fuel_gauge_is_present() ? "存在" : "不存在");
     return ESP_OK;
 }
 

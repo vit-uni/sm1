@@ -9,9 +9,9 @@
  * ============================================================================
  *
  * 【存在意义】
- * 上层（02_service/bat）只认 fuel_gauge_status_t，不认具体芯片。
+ * 上层（02_service/bat）只认 bsp_fuel_gauge_status_t，不认具体芯片。
  * 换芯片（IP2366 → 其他 PMIC）时，只需在本文件把调用换成新芯片驱动，
- * 并在 fuel_gauge_init/read_status 里做字段映射，业务层零改动。
+ * 并在 bsp_fuel_gauge_init/read_status 里做字段映射，业务层零改动。
  *
  * 【与 I2C 的关系】
  * 本文件**不直接碰 I2C**：所有寄存器地址、时序窗口、低字节优先等协议细节
@@ -23,17 +23,17 @@
  * 上层据此走「ADC 降级」路径，不会误用上一次的残值。
  * ========================================================================== */
 
-esp_err_t fuel_gauge_init(void)
+esp_err_t bsp_fuel_gauge_init(void)
 {
     return ip2366_init();
 }
 
-bool fuel_gauge_is_present(void)
+bool bsp_fuel_gauge_is_present(void)
 {
     return ip2366_is_present();
 }
 
-esp_err_t fuel_gauge_read_status(fuel_gauge_status_t *st)
+esp_err_t bsp_fuel_gauge_read_status(bsp_fuel_gauge_status_t *st)
 {
     if (st == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -70,7 +70,7 @@ esp_err_t fuel_gauge_read_status(fuel_gauge_status_t *st)
     return ESP_OK;
 }
 
-esp_err_t fuel_gauge_read_register(uint8_t reg, uint8_t *value)
+esp_err_t bsp_fuel_gauge_read_register(uint8_t reg, uint8_t *value)
 {
     return ip2366_read_reg8(reg, value);
 }
