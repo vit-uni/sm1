@@ -1,5 +1,5 @@
 #include "middleware_init.h"
-#include "ble_stack.h"
+#include "middleware_ble_stack.h"
 #include "esp_log.h"
 
 static const char *TAG = "MIDDLEWARE_INIT";

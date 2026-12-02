@@ -1,9 +1,9 @@
 #include "app_key.h"
 #include "common.h"
-#include "key.h"
-#include "beep.h"
-#include "ws2812.h"
-#include "ir_safety.h"
+#include "bsp_key.h"
+#include "bsp_beep.h"
+#include "bsp_ws2812.h"
+#include "bsp_ir_safety.h"
 
 #undef TAG
 #define TAG "APP_KEY"

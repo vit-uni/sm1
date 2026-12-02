@@ -1,10 +1,10 @@
 #include "app_init.h"
 #include "app_tasks.h"
 #include "hal_init.h"
-#include "device_init.h"
+#include "bsp_init.h"
 #include "middleware_init.h"
 #include "service_init.h"
-#include "sensor.h"
+#include "bsp_sensor.h"
 
 #undef TAG
 #define TAG "APP_INIT"

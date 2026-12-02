@@ -1,6 +1,6 @@
 #include "app_init.h"
 #include "common.h"
-#include "sensor.h"
+#include "bsp_sensor.h"
 
 #undef TAG
 #define TAG "APP_MAIN"
