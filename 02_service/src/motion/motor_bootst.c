@@ -22,6 +22,12 @@
 #define STALL_DEFAULT_RPM 30.0f
 #define STALL_DEFAULT_CONFIRM 5
 
+/* 堵转保护总开关：
+ *   1 = 开启（必须有霍尔脉冲，否则 RPM 恒为 0，会一直误判堵转）
+ *   0 = 关闭（当前霍尔没装磁铁，RPM 恒 0，必须先关掉才能测试正反转）
+ * 装好磁铁、霍尔能正常计数后再改回 1。 */
+#define STALL_PROTECT_ENABLE 0
+
 /*==============================================================================
  * 内部状态
  *============================================================================*/
@@ -154,6 +160,7 @@ static void stall_task(void *arg)
     {
         esp_task_wdt_reset();
 
+#if STALL_PROTECT_ENABLE
         if (s_running)
         {
             float current = bat_adc_get_current_a();
@@ -172,7 +179,9 @@ static void stall_task(void *arg)
                     {
                         s_is_stalled = true;
                         ESP_LOGE(TAG, "STALL! I=%.2fA, RPM=%.1f", current, rpm);
-                        motor_stop();
+                        /* 走 motor_boost_stop 而不是 motor_stop：
+                         * 必须把 s_running 清掉，否则堵转任务会一直判定并反复停机 */
+                        motor_boost_stop();
                         if (s_stall_cb)
                             s_stall_cb(s_stall_cb_arg);
                     }
@@ -189,6 +198,7 @@ static void stall_task(void *arg)
             s_stall_counter = 0;
             s_is_stalled = false;
         }
+#endif /* STALL_PROTECT_ENABLE */
 
         vTaskDelay(pdMS_TO_TICKS(STALL_TASK_PERIOD_MS));
     }

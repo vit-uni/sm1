@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include "esp_err.h"
+#include "hal/adc_types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -82,6 +83,24 @@ int bat_adc_get_voltage_raw_val(void);
  * @return 原始值 0~4095
  */
 int bat_adc_get_current_raw_val(void);
+
+/*==============================================================================
+ * 通用通道（供 NTC 等其它模拟量复用同一个 ADC1 单元）
+ *============================================================================*/
+
+/**
+ * @brief 在已创建的 ADC1 单元上追加配置一个通道
+ * @param ch ADC 通道（如 ADC_CHANNEL_6）
+ * @note 必须在 bat_adc_init() 之后调用
+ */
+void bat_adc_config_channel(adc_channel_t ch);
+
+/**
+ * @brief 读任意已配置通道的电压（带 8 次平均 + 校准）
+ * @param ch ADC 通道
+ * @return 引脚电压，单位伏特；未初始化或读取失败返回 0
+ */
+float bat_adc_read_voltage(adc_channel_t ch);
 
 #ifdef __cplusplus
 }

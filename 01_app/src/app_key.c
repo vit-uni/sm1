@@ -7,7 +7,11 @@
 #include "motor.h"
 #include "motor_boost.h"
 #include "motion_mode.h"
+#include "axis_ef.h"
 #include "test.h"
+#include "jog.h"
+#include "host/ble_gap.h"
+#include "host/ble_hs.h"
 
 #undef TAG
 #define TAG "APP_KEY"
@@ -30,8 +34,8 @@
 #define BOOT_HOLD_MS  4000   /* 开机：6 灯天蓝保持 4S */
 #define SHUTDOWN_MS   3000   /* 关机：6 灯红保持 3S */
 
-/* 红外报警开关：1 = 开机状态下红外触发时 6 灯红 + 蜂鸣长响 */
-#define IR_ALARM_ENABLE 1
+/* 红外报警开关（IR_ALARM_ENABLE / IR_TEST_MODE）统一定义在 ir_safety.h，
+ * 避免两个文件各写一份导致"只打印"却仍被停机。 */
 
 /* ===== 电源状态机 ===== */
 typedef enum
@@ -83,7 +87,9 @@ static void led_show_on(void)
 void app_key_task(void *param)
 {
     power_state_t state = PWR_OFF;
+#if IR_ALARM_ENABLE || !IR_TEST_MODE
     bool ir_alarm = false;
+#endif
 
     /* 上电即全灭，等待按键开机 */
     ws2812_clear();
@@ -91,37 +97,36 @@ void app_key_task(void *param)
 
     while (1)
     {
-#if IR_ALARM_ENABLE
-        /* ===== 红外安全：任何状态下立即停止所有运动 ===== */
+#if IR_ALARM_ENABLE || !IR_TEST_MODE
+        /* ===== 红外触发处理 =====
+         * 当前策略：只亮红灯提示，不停电机、不蜂鸣 */
         if (ir_safety_is_obstacle())
         {
             if (!ir_alarm)
             {
                 ir_alarm = true;
 
-                /* 必须先停 test_ab：它的任务内部会持续下发 PWM，
-                 * 只停 motor 会在下一个周期被重新驱动 */
-                test_ab_stop();
-                motion_mode_stop();
-                motor_boost_stop();
-
+                /* 红外只报警，不停电机：触发后仅 WS2812 亮红灯 */
+#if IR_ALARM_ENABLE
                 if (state == PWR_ON)
                 {
                     ws2812_set_all(C_RED_R, C_RED_G, C_RED_B);
                     ws2812_refresh();
-                    beep_on(1000);
                 }
-                ESP_LOGW(TAG, "IR alarm ON, motion stopped");
+#endif
+
+                ESP_LOGW(TAG, "IR alarm ON, LED red (motor keeps running)");
             }
         }
         else if (ir_alarm)
         {
             ir_alarm = false;
-            beep_off();
+#if IR_ALARM_ENABLE
             if (state == PWR_ON)
             {
                 led_show_on();
             }
+#endif
             ESP_LOGI(TAG, "IR alarm cleared");
         }
 #endif
@@ -129,6 +134,28 @@ void app_key_task(void *param)
         switch (state)
         {
         case PWR_OFF:
+        {
+            /* 诊断灯：蓝灯常亮 = BLE 广播已启动；全灭 = 广播没起来。
+             * 只在状态变化时刷新，避免每 20ms 阻塞 RMT。 */
+            static int8_t s_last_adv = -1;
+            int8_t adv = (ble_hs_synced() && ble_gap_adv_active()) ? 1 : 0;
+
+            if (adv != s_last_adv)
+            {
+                s_last_adv = adv;
+                if (adv)
+                {
+                    ws2812_set_all(0, 0, 0);
+                    ws2812_set_pixel(0, 0, 0, 255); /* 蓝 */
+                    ws2812_refresh();
+                }
+                else
+                {
+                    ws2812_clear();
+                }
+                ESP_LOGI(TAG, "DIAG adv_active=%d", adv);
+            }
+
             if (key_power_level() == 0 && key_hold(LONG_PRESS_MS))
             {
                 key_wait_release();
@@ -136,6 +163,7 @@ void app_key_task(void *param)
                 state = PWR_BOOTING;
             }
             break;
+        }
 
         case PWR_BOOTING:
             motor_power_enable(true);                   /* 使能电机供电 */
@@ -149,21 +177,66 @@ void app_key_task(void *param)
             break;
 
         case PWR_ON:
-            /* 长按 2S 关机 */
-            if (key_power_level() == 0 && key_hold(LONG_PRESS_MS))
+        {
+            /* 长按 2S 关机；短按统计双击，双击 = 前进/后退各 10cm 往返点动 */
+            static uint32_t s_last_click_ms = 0;
+            static uint8_t s_click_cnt = 0;
+
+            if (key_power_level() == 0)
             {
-                key_wait_release();
-                ESP_LOGI(TAG, "long press -> SHUTDOWN");
-                state = PWR_SHUTDOWN;
+                if (key_hold(LONG_PRESS_MS))
+                {
+                    key_wait_release();
+                    ESP_LOGI(TAG, "long press -> SHUTDOWN");
+                    state = PWR_SHUTDOWN;
+                    break;
+                }
+
+                /* key_hold 返回 false = 未按满 2s，即一次短按 */
+
+                /* 点动进行中：按一下立即停止，不再累计双击 */
+                if (jog_is_active())
+                {
+                    jog_stop();
+                    s_click_cnt = 0;
+                    ESP_LOGI(TAG, "jog stopped by key");
+                    break;
+                }
+
+                uint32_t t = now_ms();
+                if (s_click_cnt > 0 && (t - s_last_click_ms) <= 500)
+                    s_click_cnt++;
+                else
+                    s_click_cnt = 1;
+                s_last_click_ms = t;
+
+                ESP_LOGI(TAG, "short press, click=%u", s_click_cnt);
+
+                if (s_click_cnt >= 2)
+                {
+                    s_click_cnt = 0;
+                    ESP_LOGI(TAG, "double click -> jog 10cm round trip (loop)");
+
+                    /* 先停掉所有会抢 PWM 的模块 */
+                    test_ab_stop();
+                    motion_mode_stop();
+                    axis_ef_stop();
+                    motor_boost_stop();
+
+                    jog_round_trip(jog_get_default_dist()); /* 上电默认 10cm，可被指令改 */
+                }
             }
             break;
+        }
 
         case PWR_SHUTDOWN:
             beep_off();
 
             /* 断电前先停所有运动，避免带载断电 */
+            jog_stop();
             test_ab_stop();
             motion_mode_stop();
+            axis_ef_stop();
             motor_boost_stop();
 
             ws2812_set_all(C_RED_R, C_RED_G, C_RED_B); /* 6 灯红 */
@@ -171,7 +244,9 @@ void app_key_task(void *param)
             vTaskDelay(pdMS_TO_TICKS(SHUTDOWN_MS));
             ws2812_clear();                            /* 全灭 */
             motor_power_enable(false);                 /* 断开电机供电 = 下电成功 */
+#if IR_ALARM_ENABLE || !IR_TEST_MODE
             ir_alarm = false;
+#endif
             ESP_LOGI(TAG, "shutdown done -> OFF, motor power off");
             state = PWR_OFF;
             break;

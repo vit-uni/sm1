@@ -33,8 +33,8 @@ extern "C" {
 #define TEST_AB_DEFAULT_SPEED SPEED_MID
 
 /** 单程运行时间（毫秒）：原点 → A，或 A → 原点
- *  纯时间控制，与霍尔计数无关 */
-#define TEST_AB_MOVE_MS 5000
+ *  纯时间控制，与霍尔计数无关：前进 6s、后退 6s，无限往复 */
+#define TEST_AB_MOVE_MS 6000
 
 /*==============================================================================
  * 状态枚举
@@ -114,6 +114,24 @@ void test_ab_task(void *arg);
  * @param speed 目标速度
  */
 void test_ab_set_speed(uint16_t speed);
+
+/*==============================================================================
+ * 霍尔行程测试：按霍尔脉冲数行进，用于验证霍尔功能与行程精度
+ *============================================================================*/
+/**
+ * @brief 启动霍尔行程测试（非阻塞，到位或超时自动停）
+ * @param pulses  目标脉冲数（必须 > 0）
+ * @param forward true=前进 false=后退
+ * @return 0=已启动，-1=参数非法或已有测试在跑
+ */
+int test_hall_travel_start(uint32_t pulses, bool forward);
+
+/** @brief 立即停止霍尔行程测试 */
+void test_hall_travel_stop(void);
+
+/** @brief 是否正在跑霍尔行程测试 */
+bool test_hall_travel_is_running(void);
+
 #ifdef __cplusplus
 }
 #endif

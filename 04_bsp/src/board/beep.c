@@ -6,6 +6,12 @@
 
 static const char *TAG = "BEEP";
 
+/* 静音总开关：0 = 完全不出声（不碰 LEDC，避免未初始化时报
+ *      "requested frequency ... duty resolution 0 can not be achieved"）
+ *   1 = 正常发声
+ * 注意：静音时仍保留各函数的延时，开机流程时序不变 */
+#define BEEP_ENABLE 0
+
 /* 一拍时长(ms) */
 #define BEAT_DURATION_MS 350
 #define NOTE_GAP_MS 20
@@ -42,6 +48,11 @@ static double note_freq(const char *name)
 
 void beep_init(void)
 {
+#if !BEEP_ENABLE
+    ESP_LOGI(TAG, "蜂鸣器已静音 (BEEP_ENABLE=0)，跳过 LEDC 初始化");
+    return;
+#endif
+
     ledc_timer_config_t timer_cfg = {
         .speed_mode = BEEP_LEDC_MODE,
         .timer_num = BEEP_LEDC_TIMER,
@@ -67,6 +78,10 @@ void beep_init(void)
 
 void beep_deinit(void)
 {
+#if !BEEP_ENABLE
+    return;
+#endif
+
     ledc_set_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL, 0);
     ledc_update_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL);
     ledc_stop(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL, 0);
@@ -74,6 +89,14 @@ void beep_deinit(void)
 
 void beep_tone(double freq, int duration_ms)
 {
+#if !BEEP_ENABLE
+    /* 静音：只保留时长，保证开机/关机流程的节奏不变 */
+    (void)freq;
+    if (duration_ms > 0)
+        vTaskDelay(pdMS_TO_TICKS(duration_ms));
+    return;
+#endif
+
     if (duration_ms <= NOTE_GAP_MS)
     {
         /* 极短音符：只休止，不发声 */
@@ -137,6 +160,11 @@ void beep_play_boot(void)
 
 void beep_on(uint32_t freq)
 {
+#if !BEEP_ENABLE
+    (void)freq;
+    return;
+#endif
+
     ledc_set_freq(BEEP_LEDC_MODE, BEEP_LEDC_TIMER, freq);
     ledc_set_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL, BEEP_DUTY_50PCT);
     ledc_update_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL);
@@ -144,6 +172,10 @@ void beep_on(uint32_t freq)
 
 void beep_off(void)
 {
+#if !BEEP_ENABLE
+    return;
+#endif
+
     ledc_set_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL, 0);
     ledc_update_duty(BEEP_LEDC_MODE, BEEP_LEDC_CHANNEL);
 }

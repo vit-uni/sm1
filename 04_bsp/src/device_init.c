@@ -16,6 +16,7 @@
 void device_init(void)
 {
     /* 初始化顺序与 sm0 app_init_all() 保持一致 */
+    /* 蜂鸣器静音由 beep.c 的 BEEP_ENABLE 统一控制（当前 =0，不碰 LEDC） */
     beep_init();
     key_init();
     motor_init();

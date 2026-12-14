@@ -10,6 +10,10 @@
 #include "motor.h"
 #include "motor_boost.h"
 #include "test.h"
+#include "axis_ef.h"
+#include "jog.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,6 +49,7 @@ static int heartbeat_counter = 0;
 #define CMD_GET_CONFIG 0x0203
 #define CMD_CLEAR_CONFIG 0x0204
 #define CMD_SET_SPEED 0x0205
+#define CMD_JOG_SET_DIST 0x0207 /* 设置点动默认距离：0/1/2/3 = 10/15/20/30cm */
 
 #define CMD_MOTOR_FORWARD 0x02FD
 #define CMD_MOTOR_BACKWARD 0x02FE
@@ -57,11 +62,30 @@ static int heartbeat_counter = 0;
 #define CMD_TEST_CONFIG 0x0301
 #define CMD_TEST_START 0x0302
 #define CMD_TEST_STOP 0x0303
+#define CMD_TEST_HALL_TRAVEL 0x0304 /* 霍尔行程测试：dir(1)+pulses(2)，pulses=0 停止 */
+#define CMD_TEST_RUNNING_PULSE 0x0305 /* 直接启动跑步模式：step(1)+speed(2)，step=0 跑全部 9 步 */
+
+/* E/F 点示教与往返（0x05xx） */
+#define CMD_EF_SET_SPEED 0x0500
+#define CMD_EF_TEACH_E 0x0501
+#define CMD_EF_TEACH_F 0x0502
+#define CMD_EF_START 0x0503
+#define CMD_EF_STOP 0x0504
+#define CMD_EF_GET_INFO 0x0505
+#define CMD_EF_CLEAR 0x0506
+#define CMD_EF_GET_POINTS 0x0507
 
 /*==============================================================================
  * TEST 模式状态
  *============================================================================*/
 static bool test_mode_configured = false;
+
+/*==============================================================================
+ * 用户自设定行程状态
+ * E/F 点行程由 0x0200 SET_CONFIG 的 mode_id(0x81~0x88) 选中，
+ * 再由 0x0201 START 启动，实现"同一条开始指令启动用户自设定 N"
+ *============================================================================*/
+static uint8_t s_ef_selected = 0; /* 0 = 未选中用户行程 */
 
 /*==============================================================================
  * 私有函数声明
@@ -84,6 +108,15 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
 static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len);
 static void handle_test_start(uint16_t conn_handle);
 static void handle_test_stop(uint16_t conn_handle);
+
+static void handle_ef_teach(uint16_t conn_handle, uint16_t cmd, bool is_e, uint8_t *data, uint8_t len);
+static void handle_ef_start(uint16_t conn_handle, uint8_t *data, uint8_t len);
+static void handle_ef_stop(uint16_t conn_handle);
+static void handle_ef_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len);
+static void handle_ef_get_info(uint16_t conn_handle, uint8_t *data, uint8_t len);
+static void handle_ef_get_points(uint16_t conn_handle, uint8_t *data, uint8_t len);
+static void handle_ef_clear(uint16_t conn_handle, uint8_t *data, uint8_t len);
+static void stop_other_motion(void);
 
 /*==============================================================================
  * GATT 服务定义
@@ -172,15 +205,56 @@ static void send_ack(uint16_t conn_handle, uint16_t cmd)
     send_response(conn_handle, cmd, &resp, 1);
 }
 
-/* 直控电机（开环）并回 ACK */
+/* 直控电机（开环持续转动）并回 ACK。
+ * 前进/后退属于高位指令：先停掉所有可能抢 PWM 的模块，
+ * 之后一直转到收到 STOP(0x0202) / MOTOR_STOP(0x02FF)；
+ * 行驶中可用 SET_SPEED(0x0205) 改速度。 */
 static void motor_direct(uint16_t conn_handle, uint16_t cmd, bool forward, uint16_t speed)
 {
+    if (test_ab_is_running())
+        test_ab_stop();
+    if (motion_mode_is_active())
+        motion_mode_stop();
+    if (axis_ef_is_running())
+    {
+        ESP_LOGW(TAG, "manual move preempts EF run");
+        axis_ef_stop();
+    }
+
+    motor_boost_stop();
+    vTaskDelay(pdMS_TO_TICKS(50));
+
     motor_boost_set_direction(forward);
     motor_boost_set_target_pwm(speed);
     motor_boost_start();
     motion_mode_set_current_speed(speed);
     send_ack(conn_handle, cmd);
 }
+
+/* 设置点动默认距离：content 1 字节档位，回包 2 字节 [结果, 当前距离cm] */
+static void handle_jog_set_dist(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    uint8_t code = (len >= 1) ? data[0] : 0;
+    int rc = jog_set_default_dist(code);
+
+    uint8_t resp[2];
+    resp[0] = (rc == 0) ? 0x01 : 0x00;
+    resp[1] = jog_get_default_cm();
+    send_response(conn_handle, CMD_JOG_SET_DIST, resp, sizeof(resp));
+}
+
+/* 停掉其它运动模块（保留各自配置），用于 E/F 往返启动前 */
+static void stop_other_motion(void)
+{
+    if (test_ab_is_running())
+        test_ab_stop();
+
+    if (motion_mode_is_active())
+        motion_mode_stop();
+
+    motor_boost_stop();
+    vTaskDelay(pdMS_TO_TICKS(150));
+}  
 
 /* 停掉所有运动并清空旧配置 */
 static void stop_all_motion(void)
@@ -191,6 +265,7 @@ static void stop_all_motion(void)
     if (motion_mode_is_active())
         motion_mode_stop();
 
+    axis_ef_stop();
     motor_boost_stop();
     test_ab_clear_config();
     motion_mode_clear_config();
@@ -242,6 +317,24 @@ static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
         break;
     }
 
+    /* ---- 用户自设定行程：mode_id = 0x81~0x88 选中第 1~8 条 ---- */
+    if (AXIS_EF_IS_USER_MODE(mode_id))
+    {
+        uint8_t idx = (uint8_t)(mode_id - AXIS_EF_MODE_BASE);
+        s_ef_selected = idx;
+
+        /* 配置里带的速度写成全局往返速度（step_id 对往返无意义，忽略） */
+        axis_ef_set_speed(speed, 0);
+
+        uint8_t resp[4] = {0x01, mode_id, step_id, speed_8bit};
+        send_response(conn_handle, CMD_SET_CONFIG, resp, sizeof(resp));
+        ESP_LOGI(TAG, "selected user route %u (global speed=%u), wait for START", idx, speed);
+        return;
+    }
+
+    /* 选了预设模式，取消用户行程选中 */
+    s_ef_selected = 0;
+
     uint8_t internal_step = (step_id == 0) ? 255 : (step_id - 1);
     bool success = motion_mode_set_config(mode_id, internal_step, speed);
 
@@ -266,6 +359,30 @@ static void handle_set_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 static void handle_start(uint16_t conn_handle)
 {
     uint8_t resp[2];
+
+    /* ---- 用户自设定行程优先：SET_CONFIG 选过 0x81~0x88 就走这里 ---- */
+    if (s_ef_selected != 0)
+    {
+        /* 停掉可能正在抢 PWM 的其它模块 */
+        if (test_ab_is_running())
+            test_ab_stop();
+        if (motion_mode_is_active())
+            motion_mode_stop();
+        motor_boost_stop();
+
+        int rc = axis_ef_start(s_ef_selected);
+
+        resp[0] = (rc == AXIS_EF_OK) ? 0x01 : 0x00;
+        resp[1] = (uint8_t)rc;
+        send_response(conn_handle, CMD_START, resp, sizeof(resp));
+
+        if (rc == AXIS_EF_OK)
+            ESP_LOGI(TAG, "user route %u started via CMD_START", s_ef_selected);
+        else
+            ESP_LOGW(TAG, "user route %u start failed: rc=%d (1=未示教 2=两点过近)",
+                     s_ef_selected, rc);
+        return;
+    }
 
     if (test_ab_is_configured())
     {
@@ -345,6 +462,7 @@ static void handle_stop(uint16_t conn_handle)
     }
 
     motion_mode_stop();
+    axis_ef_stop();
     motor_boost_stop();
 
     send_ack(conn_handle, CMD_STOP);
@@ -478,19 +596,33 @@ static void handle_test_config(uint16_t conn_handle, uint8_t *data, uint8_t len)
 {
     ESP_LOGI(TAG, "handle_test_config: len=%d", len);
 
+    uint16_t speed = TEST_AB_DEFAULT_SPEED;
+
+    if (len >= 2)
+    {
+        speed = ((uint16_t)data[0] << 8) | data[1];
+        ESP_LOGI(TAG, "Speed from data: %d", speed);
+    }
+
+    /* TEST 正在运行时重复下发配置：只更新速度，不打断往复运动 */
+    if (test_ab_is_running())
+    {
+        test_ab_set_speed(speed);
+
+        uint8_t resp[3];
+        resp[0] = 0x01;
+        resp[1] = (speed >> 8) & 0xFF;
+        resp[2] = speed & 0xFF;
+        send_response(conn_handle, CMD_TEST_CONFIG, resp, sizeof(resp));
+        ESP_LOGI(TAG, "TEST running, speed updated to %d (no stop)", speed);
+        return;
+    }
+
     ESP_LOGW(TAG, "TEST config received, stopping all motion immediately...");
 
     stop_all_motion();
 
     ESP_LOGI(TAG, "All motion stopped, old config cleared");
-
-    uint16_t speed = TEST_AB_DEFAULT_SPEED;
-
-    if (len >= 2)
-    {
-        speed = (data[0] << 8) | data[1];
-        ESP_LOGI(TAG, "Speed from data: %d", speed);
-    }
 
     test_ab_configure(speed);
     test_mode_configured = true;
@@ -553,6 +685,252 @@ static void handle_test_stop(uint16_t conn_handle)
     ESP_LOGI(TAG, "TEST stopped");
 }
 
+/* 霍尔行程测试：content = dir(1) + pulses(2 大端)，pulses=0 表示停止
+ * 回包 [结果, 0x00]；结果 0x01=已启动/已停止，0x00=参数错或忙 */
+static void handle_test_hall_travel(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    uint8_t resp[2] = {0x00, 0x01};
+
+    if (len < 3)
+    {
+        ESP_LOGW(TAG, "hall travel: bad len %u (need 3)", len);
+        send_response(conn_handle, CMD_TEST_HALL_TRAVEL, resp, sizeof(resp));
+        return;
+    }
+
+    bool forward = (data[0] != 0);
+    uint32_t pulses = ((uint32_t)data[1] << 8) | data[2];
+
+    if (pulses == 0)
+    {
+        test_hall_travel_stop();
+        resp[0] = 0x01;
+        resp[1] = 0x00;
+    }
+    else
+    {
+        int rc = test_hall_travel_start(pulses, forward);
+        resp[0] = (rc == 0) ? 0x01 : 0x00;
+        resp[1] = (rc == 0) ? 0x00 : 0x02;
+    }
+
+    send_response(conn_handle, CMD_TEST_HALL_TRAVEL, resp, sizeof(resp));
+    ESP_LOGI(TAG, "hall travel cmd: %s %lu pulses, rc=%u",
+             forward ? "FWD" : "REV", (unsigned long)pulses, resp[0]);
+}
+
+/* 直接启动跑步模式：content = step(1) + speed(2 大端)
+ *   step  : 0=全部 9 步，1~9=指定步
+ *   speed : 0=使用该步默认速度
+ * 跑步模式本身就是 cm 表换算成脉冲后闭环行进（steps_running 的脉冲字段仅兼容兜底）。
+ * 回包 [结果, 错误码]；结果 0x01=已启动，0x00=参数错/忙 */
+static void handle_test_running_pulse(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    uint8_t resp[2] = {0x00, 0x01};
+
+    if (len < 3)
+    {
+        ESP_LOGW(TAG, "running pulse: bad len %u (need 3)", len);
+        send_response(conn_handle, CMD_TEST_RUNNING_PULSE, resp, sizeof(resp));
+        return;
+    }
+
+    uint8_t step = data[0];
+    uint16_t speed = ((uint16_t)data[1] << 8) | data[2];
+
+    /* 先停掉其它可能抢 PWM 的模块 */
+    if (test_ab_is_running())
+        test_ab_stop();
+    if (motion_mode_is_active())
+        motion_mode_stop();
+    axis_ef_stop();
+    motor_boost_stop();
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    if (step > motion_mode_get_step_count(0))
+    {
+        ESP_LOGW(TAG, "running pulse: step %u out of range (0~%u)", step,
+                 motion_mode_get_step_count(0));
+        resp[0] = 0x00;
+        resp[1] = 0x01;
+        send_response(conn_handle, CMD_TEST_RUNNING_PULSE, resp, sizeof(resp));
+        return;
+    }
+
+    bool ok = (step == 0) ? motion_mode_start_full(0, speed)
+                          : motion_mode_start_step(0, (uint8_t)(step - 1), speed);
+
+    if (!ok)
+    {
+        resp[0] = 0x00;
+        resp[1] = 0x02;
+        send_response(conn_handle, CMD_TEST_RUNNING_PULSE, resp, sizeof(resp));
+        ESP_LOGE(TAG, "running pulse start failed");
+        return;
+    }
+
+    resp[0] = 0x01;
+    resp[1] = 0x00;
+    send_response(conn_handle, CMD_TEST_RUNNING_PULSE, resp, sizeof(resp));
+    ESP_LOGI(TAG, "RUNNING pulse test started: step=%u speed=%u", step, speed);
+}
+
+/*==============================================================================
+ * E/F 点示教与往返命令处理
+ *============================================================================*/
+
+/* 统一响应格式：resp[0]=0x01 成功 / 0x00 失败，resp[1]=错误码(AXIS_EF_ERR_*) */
+static void send_ef_result(uint16_t conn_handle, uint16_t cmd, int rc)
+{
+    uint8_t resp[2];
+    resp[0] = (rc == AXIS_EF_OK) ? 0x01 : 0x00;
+    resp[1] = (uint8_t)rc;
+    send_response(conn_handle, cmd, resp, sizeof(resp));
+}
+
+/* 从 content 取行程编号：缺省或非法一律按 1 号处理，保证 APP 少传也能用 */
+static uint8_t ef_parse_index(uint8_t *data, uint8_t len)
+{
+    if (len >= 1 && data[0] >= 1 && data[0] <= AXIS_EF_MAX_ROUTES)
+        return data[0];
+    return 1;
+}
+
+static void handle_ef_teach(uint16_t conn_handle, uint16_t cmd, bool is_e, uint8_t *data, uint8_t len)
+{
+    uint8_t idx = ef_parse_index(data, len);
+    int rc = is_e ? axis_ef_teach_e(idx) : axis_ef_teach_f(idx);
+
+    send_ef_result(conn_handle, cmd, rc);
+    ESP_LOGI(TAG, "route %u teach %s done, pos=%ld", idx, is_e ? "E" : "F",
+             (long)axis_ef_get_pos());
+}
+
+static void handle_ef_start(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    uint8_t idx = ef_parse_index(data, len);
+
+    /* 未示教：直接拒绝，不动作，也不打断其它模式 */
+    if (!axis_ef_is_e_taught(idx) || !axis_ef_is_f_taught(idx))
+    {
+        send_ef_result(conn_handle, CMD_EF_START, AXIS_EF_ERR_NOT_TAUGHT);
+        ESP_LOGW(TAG, "route %u start rejected: not taught", idx);
+        return;
+    }
+
+    /* 先停掉可能正在抢 PWM 的其它模块 */
+    stop_other_motion();
+
+    /* 记住本次选中的行程，之后发 0x0201 START 也能直接重启同一行程 */
+    s_ef_selected = idx;
+
+    int rc = axis_ef_start(idx);
+    send_ef_result(conn_handle, CMD_EF_START, rc);
+
+    if (rc != AXIS_EF_OK)
+        ESP_LOGW(TAG, "route %u start rejected: rc=%d (1=未示教 2=两点过近)", idx, rc);
+    else
+        ESP_LOGI(TAG, "route %u started", idx);
+}
+
+static void handle_ef_stop(uint16_t conn_handle)
+{
+    axis_ef_stop();
+    send_ef_result(conn_handle, CMD_EF_STOP, AXIS_EF_OK);
+    ESP_LOGI(TAG, "EF stopped at current pos");
+}
+
+/* 速度是全局的，不绑定行程。
+ * content 两种写法：
+ *   1 字节：0/1/2 = 低/中/高（推荐）
+ *   2 字节：sp_ef(大端，500/700/900)，两向同速
+ *   4 字节：sp_ef(2) + sp_fe(2)，分别设置
+ */
+static void handle_ef_set_speed(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    int rc;
+
+    if (len == 1)
+    {
+        rc = axis_ef_set_speed_level(data[0]);
+        send_ef_result(conn_handle, CMD_EF_SET_SPEED, rc);
+        if (rc == AXIS_EF_OK)
+            ESP_LOGI(TAG, "global speed level=%u -> %u/%u", data[0],
+                     axis_ef_get_speed_ef(), axis_ef_get_speed_fe());
+        else
+            ESP_LOGW(TAG, "speed level rejected: %u (only 0/1/2)", data[0]);
+        return;
+    }
+
+    if (len >= 2)
+    {
+        uint16_t sp_ef = (uint16_t)((data[0] << 8) | data[1]);
+        uint16_t sp_fe = (len >= 4) ? (uint16_t)((data[2] << 8) | data[3]) : 0;
+
+        rc = axis_ef_set_speed(sp_ef, sp_fe);
+        send_ef_result(conn_handle, CMD_EF_SET_SPEED, rc);
+        if (rc == AXIS_EF_OK)
+            ESP_LOGI(TAG, "global speed: E->F=%u F->E=%u",
+                     axis_ef_get_speed_ef(), axis_ef_get_speed_fe());
+        else
+            ESP_LOGW(TAG, "speed rejected: %u/%u (only 500/700/900)", sp_ef, sp_fe);
+        return;
+    }
+
+    send_ef_result(conn_handle, CMD_EF_SET_SPEED, AXIS_EF_ERR_PARAM);
+}
+
+/* content: idx(1，可省=1，只决定 flags 查哪条)
+ * → 响应 flags(1) sp_ef(2，全局) sp_fe(2，全局) active(1) = 6B */
+static void handle_ef_get_info(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    uint8_t idx = ef_parse_index(data, len);
+    uint16_t sp_ef = axis_ef_get_speed_ef();
+    uint16_t sp_fe = axis_ef_get_speed_fe();
+    uint8_t resp[6];
+
+    resp[0] = axis_ef_get_flags(idx);
+    resp[1] = (sp_ef >> 8) & 0xFF;
+    resp[2] = sp_ef & 0xFF;
+    resp[3] = (sp_fe >> 8) & 0xFF;
+    resp[4] = sp_fe & 0xFF;
+    resp[5] = axis_ef_get_active_index();
+
+    send_response(conn_handle, CMD_EF_GET_INFO, resp, sizeof(resp));
+    ESP_LOGI(TAG, "route %u info: flags=0x%02X sp_ef=%u sp_fe=%u active=%u",
+             idx, resp[0], sp_ef, sp_fe, resp[5]);
+}
+
+/* content: idx(1，可省=1) → 响应 E(int32 LE) F(int32 LE) = 8B */
+static void handle_ef_get_points(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    uint8_t idx = ef_parse_index(data, len);
+    int32_t e = axis_ef_get_point_e(idx);
+    int32_t f = axis_ef_get_point_f(idx);
+    uint8_t resp[8];
+
+    memcpy(&resp[0], &e, 4);
+    memcpy(&resp[4], &f, 4);
+
+    send_response(conn_handle, CMD_EF_GET_POINTS, resp, sizeof(resp));
+    ESP_LOGI(TAG, "route %u points: E=%ld F=%ld", idx, (long)e, (long)f);
+}
+
+/* content: idx(1)，0 或省略 = 清除全部 */
+static void handle_ef_clear(uint16_t conn_handle, uint8_t *data, uint8_t len)
+{
+    uint8_t idx = 0;
+    if (len >= 1 && data[0] <= AXIS_EF_MAX_ROUTES)
+        idx = data[0];
+
+    if (idx == 0 || idx == s_ef_selected)
+        s_ef_selected = 0;
+
+    axis_ef_clear(idx);
+    send_ef_result(conn_handle, CMD_EF_CLEAR, AXIS_EF_OK);
+    ESP_LOGI(TAG, "EF cleared: %s", idx == 0 ? "all" : "one");
+}
+
 /*==============================================================================
  * 协议解析
  *============================================================================*/
@@ -600,6 +978,11 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_START:
         motor_abort_ramp = false;
+        if (axis_ef_is_running())
+        {
+            ESP_LOGW(TAG, "CMD_START preempts EF run");
+            axis_ef_stop();
+        }
         handle_start(conn_handle);
         break;
     case CMD_STOP:
@@ -616,16 +999,22 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         handle_set_speed(conn_handle, content, content_len);
         break;
     case CMD_MOTOR_FORWARD:
-        ESP_LOGI(TAG, "CMD: MOTOR FORWARD");
-        motor_direct(conn_handle, cmd, true, SPEED_HIGH);
+        ESP_LOGI(TAG, "CMD: CONTINUOUS FORWARD (LOW), until STOP");
+        motor_direct(conn_handle, cmd, true, SPEED_LOW);
         break;
     case CMD_MOTOR_BACKWARD:
-        ESP_LOGI(TAG, "CMD: MOTOR BACKWARD");
-        motor_direct(conn_handle, cmd, false, SPEED_HIGH);
+        ESP_LOGI(TAG, "CMD: CONTINUOUS BACKWARD (LOW), until STOP");
+        motor_direct(conn_handle, cmd, false, SPEED_LOW);
+        break;
+    case CMD_JOG_SET_DIST:
+        handle_jog_set_dist(conn_handle, content, content_len);
         break;
     case CMD_MOTOR_STOP:
         ESP_LOGI(TAG, "CMD: MOTOR STOP");
+        jog_stop();
+        axis_ef_stop();
         motor_boost_stop();
+        motor_stop();
         send_ack(conn_handle, cmd);
         break;
     case CMD_MOTOR_TEST_LOW:
@@ -646,11 +1035,48 @@ static void parse_protocol_frame(uint16_t conn_handle, uint8_t *data, uint16_t l
         break;
     case CMD_TEST_START:
         motor_abort_ramp = false;
+        if (axis_ef_is_running())
+        {
+            ESP_LOGW(TAG, "CMD_TEST_START preempts EF run");
+            axis_ef_stop();
+        }
         handle_test_start(conn_handle);
         break;
     case CMD_TEST_STOP:
         handle_test_stop(conn_handle);
         motor_abort_ramp = false;
+        break;
+    case CMD_TEST_HALL_TRAVEL:
+        handle_test_hall_travel(conn_handle, content, content_len);
+        break;
+    case CMD_TEST_RUNNING_PULSE:
+        handle_test_running_pulse(conn_handle, content, content_len);
+        break;
+
+    /* ---------------- E/F 点示教与往返 ---------------- */
+    case CMD_EF_SET_SPEED:
+        handle_ef_set_speed(conn_handle, content, content_len);
+        break;
+    case CMD_EF_TEACH_E:
+        handle_ef_teach(conn_handle, cmd, true, content, content_len);
+        break;
+    case CMD_EF_TEACH_F:
+        handle_ef_teach(conn_handle, cmd, false, content, content_len);
+        break;
+    case CMD_EF_START:
+        handle_ef_start(conn_handle, content, content_len);
+        break;
+    case CMD_EF_STOP:
+        handle_ef_stop(conn_handle);
+        break;
+    case CMD_EF_GET_INFO:
+        handle_ef_get_info(conn_handle, content, content_len);
+        break;
+    case CMD_EF_GET_POINTS:
+        handle_ef_get_points(conn_handle, content, content_len);
+        break;
+    case CMD_EF_CLEAR:
+        handle_ef_clear(conn_handle, content, content_len);
         break;
 
     default:

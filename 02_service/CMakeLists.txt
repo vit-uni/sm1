@@ -1,8 +1,18 @@
-file(GLOB service_srcs "src/*.c" "src/bat/*.c" "src/motion/*.c")
+# 显式列出源文件：不用 file(GLOB)，避免新增 .c 后 CMake 不重新配置
+# 导致 "undefined reference"（ESP-IDF 的 component 脚本模式不支持 CONFIGURE_DEPENDS）
+set(service_srcs
+    "src/service_init.c"
+    "src/bat/bat_mgr.c"
+    "src/bat/bat_soc.c"
+    "src/motion/axis_ef.c"
+    "src/motion/jog.c"
+    "src/motion/motion_mode.c"
+    "src/motion/motor_bootst.c"
+    "src/temp/fan_ntc.c")
 
 idf_component_register(SRCS ${service_srcs}
-                       INCLUDE_DIRS "." "inc" "inc/bat" "inc/motion"
-                       REQUIRES 04_bsp 00_common)
+                       INCLUDE_DIRS "." "inc" "inc/bat" "inc/motion" "inc/temp"
+                       REQUIRES 04_bsp 00_common nvs_flash esp_timer esp_adc)
 
 # sm0 的 control/motion_mode.c 直接引用 03_middleware 的 gatt_svc.h（上报运动状态），
 # 与 03_middleware 形成互相引用。ESP-IDF 不允许组件 REQUIRES 成环，

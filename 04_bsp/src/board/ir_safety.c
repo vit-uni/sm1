@@ -12,9 +12,6 @@
 #undef TAG
 #define TAG "IR_SAFETY"
 
-/* ===== 测试模式开关 ===== */
-#define IR_TEST_MODE 1 // 1=只打印，不停机；0=检测到障碍物立即停机
-
 /* ===== 静态变量 ===== */
 static volatile bool obstacle_detected = false;
 static volatile int last_level = -1;
@@ -62,11 +59,8 @@ void ir_safety_task(void *param)
         if (is_obstacle && !last_obstacle)
         {
             obstacle_detected = true;
-            ESP_LOGW(TAG, "⚠️ Obstacle detected (level=1)");
-#if !IR_TEST_MODE
-            motor_emergency_stop();
-            motion_mode_stop();
-#endif
+            /* 只报警，不停电机：红灯由 app_key_task 负责 */
+            ESP_LOGW(TAG, "⚠️ Obstacle detected (level=1), motor NOT stopped");
         }
         else if (!is_obstacle)
         {

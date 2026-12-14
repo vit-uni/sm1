@@ -40,7 +40,7 @@
 #define IP2366_NTC_BETA         3380.0f
 
 /* ---------- 其他 ---------- */
-#define FAN_NTC_GPIO            GPIO_NUM_7
+#define FAN_NTC_GPIO            GPIO_NUM_8   /* FAN NTC → GPIO8 → ADC1_CH7 */
 /* ---------- 电池参数（6S） ---------- */
 #define BAT_CELLS               6
 #define BAT_CAPACITY_MAH        2500.0f

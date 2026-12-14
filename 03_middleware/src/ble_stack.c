@@ -69,7 +69,7 @@ int ble_stack_init(void)
     {
         ESP_LOGE(TAG, "gap_init failed");
         return -1;
-    }
+    } 
 #endif
 
     if (gatt_svc_init() != 0)

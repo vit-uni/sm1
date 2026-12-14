@@ -5,6 +5,7 @@
 #include "middleware_init.h"
 #include "service_init.h"
 #include "sensor.h"
+#include "axis_ef.h"
 
 #undef TAG
 #define TAG "APP_INIT"
@@ -24,5 +25,10 @@ void app_init(void)
 
     service_init();
     middleware_init();
+
+    /* E/F 点位存 NVS：必须在 middleware_init()（内部 nvs_flash_init）之后 */
+    axis_ef_init();
+
     app_tasks_create();
 }
+ 

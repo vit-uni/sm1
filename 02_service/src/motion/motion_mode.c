@@ -665,6 +665,17 @@ static bool move_distance(bool is_forward, float pulses_f, uint16_t speed,
                 s_period_us = period_us;
                 ESP_LOGI(TAG, "reach: %lu pulses (%.1fcm) coast=%.2f",
                          (unsigned long)done, (float)done / PULSES_PER_CM, s_coast_pulses);
+
+                /* 逐程核对"目标脉冲 vs 实测脉冲"（含停机滑行），验证霍尔行程用 */
+                {
+                    int32_t actual = sensor_get_count() - start_count;
+                    if (actual < 0)
+                        actual = -actual;
+
+                    ESP_LOGI(TAG, "VERIFY %s: target=%.2fpl actual=%ldpl err=%+.2fpl",
+                             is_forward ? "FWD" : "REV", pulses_f, (long)actual,
+                             (float)actual - pulses_f);
+                }
                 return true;
             }
         }

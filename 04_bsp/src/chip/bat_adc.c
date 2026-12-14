@@ -184,3 +184,30 @@ int bat_adc_get_current_raw_val(void)
     adc_oneshot_read(s_adc_handle, CUR_ADC_CHANNEL, &raw);
     return raw;
 }
+
+/*==============================================================================
+ * 通用通道（NTC 等复用同一个 ADC1 单元，避免重复 adc_oneshot_new_unit 冲突）
+ *============================================================================*/
+
+void bat_adc_config_channel(adc_channel_t ch)
+{
+    if (s_adc_handle == NULL)
+    {
+        ESP_LOGE(TAG, "config channel %d failed: ADC not initialized", ch);
+        return;
+    }
+
+    adc_oneshot_chan_cfg_t chan_cfg = {
+        .atten = BAT_ADC_ATTEN,
+        .bitwidth = BAT_ADC_BITWIDTH,
+    };
+
+    esp_err_t ret = adc_oneshot_config_channel(s_adc_handle, ch, &chan_cfg);
+    if (ret != ESP_OK)
+        ESP_LOGE(TAG, "channel %d config failed: %d", ch, ret);
+}
+
+float bat_adc_read_voltage(adc_channel_t ch)
+{
+    return bat_adc_read_channel_voltage(ch);
+}

@@ -21,7 +21,7 @@
 /*==============================================================================
  * 引脚定义
  *============================================================================*/
-#define MOTOR_DIR_PIN GPIO_NUM_37
+#define MOTOR_DIR_PIN GPIO_NUM_37  
 #define MOTOR_SPEED_PIN GPIO_NUM_38
 
 /* 电机电源使能：B_EN -> R2 -> Q1(NPN) -> Q2(PMOS 高边开关)，高电平使能
@@ -29,9 +29,10 @@
  *       若模组为 Octal PSRAM 则不可用作 GPIO；本板方向脚也用 GPIO37，故实际可用。 */
 #define MOTOR_PWR_EN_PIN GPIO_NUM_36
 
-/* 硬件联调开关：1 = 上电直接使能驱动板供电（跳过按键开机流程），
- * 用于区分"软件没输出"与"硬件没导通"。正常发布请改回 0。 */
-#define MOTOR_PWR_FORCE_ON_AT_BOOT 1
+/* 驱动板供电常开：1 = GPIO36 上电即拉高并一直保持，
+ *                      不按键控制，关机流程也不会断电（插电池就有电）
+ *                  0 = 由按键开机/关机流程控制 */
+#define MOTOR_PWR_ALWAYS_ON 0
 
 /*==============================================================================
  * PWM配置
@@ -79,12 +80,12 @@ static void motor_set_direction(motor_direction_t dir)
     if (dir == MOTOR_FORWARD)
     {
         gpio_set_level(MOTOR_DIR_PIN, 1);
-        ESP_LOGD(TAG, "Direction: FORWARD");
+        ESP_LOGI(TAG, "DIR pin(GPIO%d)=1 -> FORWARD", MOTOR_DIR_PIN);
     }
     else
     {
         gpio_set_level(MOTOR_DIR_PIN, 0);
-        ESP_LOGD(TAG, "Direction: BACKWARD");
+        ESP_LOGI(TAG, "DIR pin(GPIO%d)=0 -> BACKWARD", MOTOR_DIR_PIN);
     }
     vTaskDelay(pdMS_TO_TICKS(50));
 }
@@ -97,7 +98,7 @@ void motor_init(void)
 {
     ESP_LOGI(TAG, "Initializing motor...");
 
-    /* 电机电源使能脚：上电默认关断，由应用层开机时使能 */
+    /* 电机电源使能脚：常开或按键控制见 MOTOR_PWR_ALWAYS_ON */
     gpio_config_t pwr_conf = {
         .pin_bit_mask = 1ULL << MOTOR_PWR_EN_PIN,
         .mode = GPIO_MODE_OUTPUT,
@@ -106,12 +107,14 @@ void motor_init(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&pwr_conf));
-    gpio_set_level(MOTOR_PWR_EN_PIN, 0);
 
-#if MOTOR_PWR_FORCE_ON_AT_BOOT
+#if MOTOR_PWR_ALWAYS_ON
+    /* 常开：插上电池即给驱动板供电，不等按键 */
     gpio_set_level(MOTOR_PWR_EN_PIN, 1);
-    ESP_LOGW(TAG, "DEBUG: motor power forced ON at boot, GPIO%d=%d", MOTOR_PWR_EN_PIN,
+    ESP_LOGI(TAG, "motor power ALWAYS ON, GPIO%d=%d", MOTOR_PWR_EN_PIN,
              gpio_get_level(MOTOR_PWR_EN_PIN));
+#else
+    gpio_set_level(MOTOR_PWR_EN_PIN, 0);
 #endif
 
     gpio_reset_pin(MOTOR_DIR_PIN);
@@ -145,6 +148,15 @@ void motor_init(void)
 
 void motor_power_enable(bool en)
 {
+#if MOTOR_PWR_ALWAYS_ON
+    /* 常开：忽略关机流程的断电请求，保证驱动板一直有电 */
+    if (!en)
+    {
+        ESP_LOGI(TAG, "Motor power OFF ignored (GPIO36 常开)");
+        return;
+    }
+#endif
+
     gpio_set_level(MOTOR_PWR_EN_PIN, en ? 1 : 0);
     ESP_LOGI(TAG, "Motor power %s", en ? "ON" : "OFF");
 }
@@ -438,5 +450,5 @@ void motor_set_speed_direct(uint16_t speed)
     {
     }
 
-    ESP_LOGI(TAG, "Speed changed directly to %d", speed);
+    ESP_LOGD(TAG, "Speed changed directly to %d", speed);
 }
