@@ -11,7 +11,7 @@
 
 #include "fan_ntc.h"
 
-#include "bat_adc.h"
+#include "bsp_bat_adc.h"
 #include "common.h"
 #include "gatt_svc.h"
 

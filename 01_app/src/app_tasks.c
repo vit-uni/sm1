@@ -1,9 +1,9 @@
 #include "app_tasks.h"
 #include "common.h"
-#include "ble_stack.h"
+#include "middleware_ble_stack.h"
 #include "app_ws2812.h"
 #include "app_key.h"
-#include "ir_safety.h"
+#include "bsp_ir_safety.h"
 
 #undef TAG
 #define TAG "APP_TASKS"

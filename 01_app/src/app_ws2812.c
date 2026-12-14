@@ -1,6 +1,6 @@
 #include "app_ws2812.h"
 #include "common.h"
-#include "ws2812.h"
+#include "bsp_ws2812.h"
 
 #undef TAG
 #define TAG "APP_WS2812"

@@ -13,8 +13,8 @@
  */
 
 #include "axis_ef.h"
-#include "motor.h"
-#include "ir_safety.h"
+#include "bsp_motor.h"
+#include "bsp_ir_safety.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"

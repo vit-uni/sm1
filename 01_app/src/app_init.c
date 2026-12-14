@@ -1,10 +1,9 @@
 #include "app_init.h"
 #include "app_tasks.h"
-#include "hal_init.h"
-#include "device_init.h"
+#include "bsp_init.h"
 #include "middleware_init.h"
 #include "service_init.h"
-#include "sensor.h"
+#include "bsp_sensor.h"
 #include "axis_ef.h"
 
 #undef TAG
@@ -16,7 +15,7 @@
 
 void app_init(void)
 {
-    hal_init();
+    /* HAL 由 device_init() 内部先初始化（04_bsp → 05_hal），入口层不再直连 05_hal */
     device_init();
 
 #if HALL_CAL_ON_BOOT

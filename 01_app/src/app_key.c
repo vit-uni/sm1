@@ -1,14 +1,14 @@
 #include "app_key.h"
 #include "common.h"
-#include "key.h"
-#include "beep.h"
-#include "ws2812.h"
-#include "ir_safety.h"
-#include "motor.h"
-#include "motor_boost.h"
-#include "motion_mode.h"
+#include "bsp_key.h"
+#include "bsp_beep.h"
+#include "bsp_ws2812.h"
+#include "bsp_ir_safety.h"
+#include "bsp_motor.h"
+#include "service_motor_boost.h"
+#include "service_motion_mode.h"
 #include "axis_ef.h"
-#include "test.h"
+#include "test_ab.h"
 #include "jog.h"
 #include "host/ble_gap.h"
 #include "host/ble_hs.h"
@@ -34,7 +34,7 @@
 #define BOOT_HOLD_MS  4000   /* 开机：6 灯天蓝保持 4S */
 #define SHUTDOWN_MS   3000   /* 关机：6 灯红保持 3S */
 
-/* 红外报警开关（IR_ALARM_ENABLE / IR_TEST_MODE）统一定义在 ir_safety.h，
+/* 红外报警开关（IR_ALARM_ENABLE / IR_TEST_MODE）统一定义在 bsp_ir_safety.h，
  * 避免两个文件各写一份导致"只打印"却仍被停机。 */
 
 /* ===== 电源状态机 ===== */

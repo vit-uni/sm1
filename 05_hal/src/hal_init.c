@@ -1,6 +1,6 @@
 #include "hal_init.h"
 
-#include "bsp_i2c.h"
+#include "hal_i2c.h"
 #include "esp_log.h"
 
 #undef TAG
@@ -8,7 +8,7 @@
 
 void hal_init(void)
 {
-    esp_err_t ret = bsp_i2c_init();
+    esp_err_t ret = hal_i2c_init();
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "I2C init failed: %s", esp_err_to_name(ret));
     }
