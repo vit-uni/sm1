@@ -8,10 +8,11 @@ set(service_srcs
     "src/motion/jog.c"
     "src/motion/service_motion_mode.c"
     "src/motion/service_motor_boost.c"
-    "src/temp/fan_ntc.c")
+    "src/temp/fan_ntc.c"
+    "src/hall/hall_report.c")
 
 idf_component_register(SRCS ${service_srcs}
-                       INCLUDE_DIRS "." "inc" "inc/bat" "inc/motion" "inc/temp"
+                       INCLUDE_DIRS "." "inc" "inc/bat" "inc/motion" "inc/temp" "inc/hall"
                        REQUIRES 04_bsp 00_common nvs_flash esp_timer esp_adc)
 
 # sm0 的 control/service_motion_mode.c 直接引用 03_middleware 的 middleware_gatt_svc.h（上报运动状态），
