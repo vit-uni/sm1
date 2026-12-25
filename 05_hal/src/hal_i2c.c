@@ -131,7 +131,7 @@ esp_err_t hal_i2c_init(void)
         .flags.enable_internal_pullup = 1,    /* 内部上拉：1 = 开启，兼容未焊外部 4.7k 上拉的样机 */
     };
 
-    esp_err_t ret = i2c_new_master_bus(&bus_cfg, &s_bus);       //ESP-IDF 总线创建
+    esp_err_t ret = i2c_new_master_bus(&bus_cfg, &s_bus);       //ESP-IDF 总线创建，将结构体bus_cfg参数写入底层
     if (ret != ESP_OK) {
         s_bus = NULL;
         ESP_LOGE(TAG, "bus init failed: %s", esp_err_to_name(ret));
@@ -179,11 +179,12 @@ esp_err_t hal_i2c_deinit(void)
  */
 esp_err_t hal_i2c_probe(uint8_t addr)
 {
-    esp_err_t ret = hal_i2c_init();
+    esp_err_t ret = hal_i2c_init(); //继续检查IIC是否初始化
     if (ret != ESP_OK) {
         return ret;
     }
 
+    // ESP-IDF的总线接口：确认从机地址addr上有没有从机应答(ACK)
     return i2c_master_probe(s_bus, addr, HAL_I2C_TIMEOUT_MS);
 }
 

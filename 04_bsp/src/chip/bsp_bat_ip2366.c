@@ -41,6 +41,7 @@
  * ========================================================================== */
 
 /* IP2366_I2C.pdf V1.14 寄存器地址（8 位寄存器地址，不是 16 位）。 */
+#define IP2366_REG_VSET             0x02   /* SYS_CTL2 单节充满电压：Vset=N*10mV+2500mV（最高 4.4V） */
 #define IP2366_REG_STATE_CTL0       0x31   /* 充电状态机：[2:0]状态 [3]放电输出 [4]充满 [5]充电中 */
 #define IP2366_REG_STATE_CTL2       0x33   /* 输入侧：[7]Vbus有电 [6]Vbus过压 [2:0]输入电压档位 */
 #define IP2366_REG_TYPEC_STATE      0x34   /* Type-C：[7]Sink [6]Src [5]SrcPD [4]SinkPD */
@@ -173,30 +174,180 @@ esp_err_t ip2366_read_reg8(uint8_t reg, uint8_t *value)
      * ESP32-S3 I2C 硬件支持 IP2366 读请求后的时钟拉伸，因此这里不再手工插
      * 50us 等待；每字节后的间隔延时按手册要求保留（见 IP2366_I2C_BYTE_DELAY_US）。
      */
+    /* 发一次 I2C 事务（写寄存器地址 + Repeated START + 读 1 字节）。
+       芯片不在线/无 ACK 应答时，hal_i2c_write_read 返回 ESP_ERR_NOT_FOUND 等错误码，
+       这正是上层判断「实时在线」的依据。 */
     esp_err_t ret = hal_i2c_write_read(IP2366_I2C_ADDR, &reg, 1, value, 1);
     esp_rom_delay_us(IP2366_I2C_BYTE_DELAY_US);
     return ret;
 }
 
+/**
+ * @brief 写单个 8 位寄存器（配置寄存器用，如 Vset）
+ *
+ * 事务形态：START → addr+W → reg → value → STOP，随后补 100us 间隔。
+ * 与 read_reg8 一样，事务前先做 INT 窗口检查（手册要求 INT 变低后 16ms 内停止访问）。
+ *
+ * @param reg   寄存器地址（8 位）
+ * @param value 待写入值
+ *
+ * @return ESP_OK 成功；
+ *         ESP_ERR_INVALID_STATE INT 为低（本次放弃）；
+ *         ESP_ERR_INVALID_ARG 参数非法；其他为总线错误
+ */
+esp_err_t ip2366_write_reg8(uint8_t reg, uint8_t value)
+{
+    if (s_int_inited && !ip2366_int_ready()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t buf[2] = { reg, value };
+    esp_err_t ret = hal_i2c_write(IP2366_I2C_ADDR, buf, sizeof(buf));
+    esp_rom_delay_us(IP2366_I2C_BYTE_DELAY_US);
+    return ret;
+}
+
+/**
+ * @brief 把单节充满电压（Vset，寄存器 0x02）配置成电池标签要求值，并读回校验
+ *
+ * 背景：IP2366 上电默认充满电压由 VSET 引脚外接电阻决定，规格书 §11.6 提供的
+ * 电阻档位只有 4.1V/4.2V/4.35V/4.4V，没有本电池标签要求的 4.15V（6 串 24.9V）。
+ * 因此上电后用 I2C 把 0x02[7:0] 写成目标值覆盖之。0x02 全 8 位都是 Vset，
+ * 无保留位，可直接整字节写（与手册「先读再改」的注意事项一致：本函数先读当前值）。
+ *
+ * 流程：读当前值 → 已等于目标则直接返回 → 写目标值 → 读回校验一致才算成功。
+ * 写失败不影响充电基本功能（仍按电阻默认档充电），仅告警。
+ *
+ * @return ESP_OK 成功（或已等于目标值）；
+ *         ESP_ERR_NOT_FOUND 器件不在线；
+ *         ESP_ERR_INVALID_STATE 撞 INT 窗口；其他为总线/校验失败
+ */
+esp_err_t ip2366_configure_charge_voltage(void)
+{
+    if (!s_present) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    /* 1. 读当前值，换算成单节 mV，记录供日志与判断 */
+    uint8_t cur = 0;
+    esp_err_t ret = ip2366_read_reg8(IP2366_REG_VSET, &cur);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "read Vset(0x02) failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    const uint16_t cur_mv = (uint16_t)cur * 10U + 2500U;
+
+    /* 2. 已等于目标：不写，避免无谓的 I2C 事务 */
+    if (cur == (uint8_t)IP2366_VSET_CODE) {
+        ESP_LOGI(TAG, "Vset already %.3fV/cell (0x02=0x%02X), skip",
+                 (float)cur_mv / 1000.0f, cur);
+        return ESP_OK;
+    }
+
+    /* 3. 写目标值 */
+    ret = ip2366_write_reg8(IP2366_REG_VSET, (uint8_t)IP2366_VSET_CODE);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "write Vset(0x02)=0x%02X failed: %s",
+                 (int)IP2366_VSET_CODE, esp_err_to_name(ret));
+        return ret;
+    }
+
+    /* 4. 读回校验 */
+    uint8_t rb = 0;
+    ret = ip2366_read_reg8(IP2366_REG_VSET, &rb);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Vset write verify read failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    if (rb != (uint8_t)IP2366_VSET_CODE) {
+        ESP_LOGE(TAG, "Vset verify mismatch: wrote 0x%02X but read 0x%02X",
+                 (int)IP2366_VSET_CODE, rb);
+        return ESP_FAIL;
+    }
+
+    const uint16_t new_mv = (uint16_t)rb * 10U + 2500U;
+    ESP_LOGI(TAG, "Vset configured: %.3fV/cell -> %.3fV/cell (6S = %.2fV)",
+             (float)cur_mv / 1000.0f, (float)new_mv / 1000.0f,
+             (float)new_mv * BAT_CELLS / 1000.0f);
+    return ESP_OK;
+}
+
+/**
+ * @brief 配置 IP2366 的 EN（唤醒）引脚为输出，并默认拉低
+ *
+ * 【背景】IP2366 的 EN 脚原设计是「接按键，高电平唤醒」（规格书 11.10 按键功能），
+ *   现硬件改为由 MCU 的 GPIO21 直接控制（替代物理按键），故此处配置为输出。
+ *
+ * 【电平约定】EN 脚外部有 10K 下拉；默认拉低 = 允许 IP2366 按需进入低功耗。
+ *   需要唤醒时调用 ip2366_wake_pulse() 发一个高电平脉冲。
+ *
+ * @return ESP_OK 成功；其他为 gpio_config() 的失败原因
+ */
+static esp_err_t ip2366_en_init(void)
+{
+    gpio_config_t cfg = {
+        .pin_bit_mask = (1ULL << IP2366_EN_GPIO),  /* 只配置 EN(GPIO21) 这一根脚 */
+        .mode         = GPIO_MODE_OUTPUT,          /* 输出：MCU 主动拉高/拉低 EN */
+        .pull_up_en   = GPIO_PULLUP_DISABLE,       /* 外部有 10K 下拉，无需内部上下拉 */
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+
+    esp_err_t ret = gpio_config(&cfg);
+    if (ret == ESP_OK) {
+        gpio_set_level(IP2366_EN_GPIO, 0);   /* 默认拉低：允许 IP2366 进入低功耗 */
+    }
+    return ret;
+}
+
+/**
+ * @brief 发一个 EN 高电平脉冲，唤醒 IP2366
+ *
+ * 时序依据（规格书 11.10 按键功能）：
+ *   - EN > 1.2V 持续 100ms~2s 判定为「短按」，触发唤醒/开机；
+ *   - EN 持续 > 10s 判定为「长按」，触发系统复位（必须避免）。
+ * 因此这里拉高 IP2366_EN_PULSE_MS（默认 300ms）后立即拉低，落在短按窗口内，
+ * 既满足 >100ms 的有效条件，又远离 10s 复位线。
+ */
+static void ip2366_wake_pulse(void)
+{
+    gpio_set_level(IP2366_EN_GPIO, 1);                       /* 拉高 EN */
+    esp_rom_delay_us((uint32_t)IP2366_EN_PULSE_MS * 1000U);  /* 保持 300ms */
+    gpio_set_level(IP2366_EN_GPIO, 0);                       /* 拉低，避免长按触发复位 */
+}
+
+/**
+ * @brief 把 IP2366 的 INT 引脚配置成普通输入，用作「I2C 通信窗口」指示
+ *
+ * 【为什么用普通输入、不开中断】
+ *   手册对 INT 的约定是「允许/禁止访问总线」的电平指示：持续为高 100ms 后才允许通信，
+ *   一旦变低必须在 16ms 内停止访问。只要在每次事务前查一次电平就能满足，
+ *   不需要中断响应路径（否则反而要在 ISR 里去处理总线访问）。
+ *   IP2366_INT_ACTIVE_LEVEL = 1（高有效：INT 为高表示允许通信）
+ *
+ * @return ESP_OK 配置成功；其他为 gpio_config() 的失败原因
+ * @note   成功后置位 s_int_inited，ip2366_read_reg8() 才开始做窗口检查；
+ *         失败时保持 false，读取时跳过窗口判断，保证未接 INT 的样机仍可用。
+ */
 esp_err_t ip2366_int_init(void)
 {
     gpio_config_t cfg = {
-        .pin_bit_mask = (1ULL << IP2366_INT_GPIO),
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
+        .pin_bit_mask = (1ULL << IP2366_INT_GPIO),  /* 位掩码：只置位 IP2366_INT_GPIO(GPIO33)，即只配置这一根脚 */
+        .mode         = GPIO_MODE_INPUT,            /* 输入模式：MCU 只读电平，不驱动该引脚 */
+        .pull_up_en   = GPIO_PULLUP_DISABLE,        /* 关闭内部上拉：电平由 IP2366 的 INT 输出决定 */
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,      /* 关闭内部下拉：同上，避免拉偏外部电平 */
+        .intr_type    = GPIO_INTR_DISABLE,          /* 不挂中断：轮询电平即可，避免 ISR 里访问总线 */
     };
 
     esp_err_t ret = gpio_config(&cfg);
     if (ret != ESP_OK) {
-        s_int_inited = false;
+        s_int_inited = false;   /* 配置失败：保持未初始化，read_reg8() 会跳过 INT 窗口检查 */
         ESP_LOGE(TAG, "INT GPIO%d init failed: %s",
                  (int)IP2366_INT_GPIO, esp_err_to_name(ret));
         return ret;
     }
 
-    s_int_inited = true;
+    s_int_inited = true;        /* 置位后 ip2366_read_reg8() 每次事务前才开始判断 INT 电平 */
     ESP_LOGI(TAG, "INT GPIO%d initialized, level=%d",
              (int)IP2366_INT_GPIO, gpio_get_level(IP2366_INT_GPIO));
     return ESP_OK;
@@ -209,6 +360,17 @@ bool ip2366_int_ready(void)
 
 esp_err_t ip2366_init(void)
 {
+    /*
+     * 此处再次调用 hal_i2c_init() 不是「重复配置 I2C」，而是「幂等确认 + 补建」：
+     *   1) hal_i2c_init() 首行有 s_bus != NULL 的幂等保护，总线已由 hal_init() 建好时
+     *      直接返回 ESP_OK，不会重配 GPIO/时钟，也不会重复打印 "I2C0 ready" 日志；
+     *   2) 本函数有两个调用者：device_init()（开机路径，前面已调 hal_init()）和
+     *      bat_mgr_init()（02_service 侧独立入口，接入后不保证调用时总线仍然存在）；
+     *   3) 当 s_bus == NULL 时（首次建总线失败、或将来被 hal_i2c_deinit() 释放过），
+     *      这一句负责补建总线，否则 hal_i2c_probe() 必然因无总线而失败。
+     * 若将来确定只保留 device_init() 一条调用路径，可删除此调用，并把
+     * 「必须先 hal_i2c_init()」的前置条件写进 bsp_bat_ip2366.h 的接口注释。
+     */
     esp_err_t ret = hal_i2c_init();
     if (ret != ESP_OK) {
         s_present = false;
@@ -217,12 +379,23 @@ esp_err_t ip2366_init(void)
     }
 
     /*
-     * 手册要求：INT 持续为高 100ms 之后 MCU 才可以进行 I2C 通信。
-     * 因此把 INT 引脚配置前移到 probe 之前，并轮询等待就绪，
-     * 解决冷启动/器件热插拔后“首帧无应答(NOT_FOUND)”的问题。
-     *
-     * INT 引脚是否已接硬件尚未最终确认（见 bsp_bat_hw.h 的 TODO）：
-     * 等待超时只告警、仍继续 probe，避免没有 INT 的样机直接失去电量计功能。
+     * 先通过 EN 引脚发唤醒脉冲，把 IP2366 从低功耗唤醒。
+     * 原硬件靠物理按键拉高 EN，现改为 MCU 的 GPIO21 控制（见 ip2366_en_init）。
+     * 唤醒后 IP2366 会主动拉高 INT，随后才能 I2C 通信，因此放在 INT 配置之前。
+     */
+    ret = ip2366_en_init();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "EN GPIO%d init failed: %s, skip wake pulse",
+                 (int)IP2366_EN_GPIO, esp_err_to_name(ret));
+    } else {
+        ip2366_wake_pulse();
+        ESP_LOGI(TAG, "EN wake pulse sent (%d ms)", (int)IP2366_EN_PULSE_MS);
+    }
+
+    /*
+     * 手册要求：IP2366 唤醒后主动拉高 INT，持续 100ms 之后 MCU 才可以 I2C 通信。
+     * 因此把 INT 引脚配置前移到 probe 之前，并轮询等待就绪。
+     * 等待超时只告警、仍继续 probe，避免 INT 未接/未就绪的样机直接失去电量计功能。
      */
     ret = ip2366_int_init();
     if (ret != ESP_OK) {
@@ -238,6 +411,10 @@ esp_err_t ip2366_init(void)
         }
     }
 
+    /*
+     * 探测从机 0x75 是否在线：hal_i2c_probe() 向该地址发「START + 地址字节」，
+     * 看第 9 个时钟是否有 ACK 应答——有 ACK=在线，无 ACK(NACK)=不在线。
+     */
     ret = hal_i2c_probe(IP2366_I2C_ADDR);
     if (ret != ESP_OK) {
         s_present = false;
@@ -246,7 +423,7 @@ esp_err_t ip2366_init(void)
         return ESP_ERR_NOT_FOUND;
     }
 
-    s_present = true;
+    s_present = true;   /* 探测到 ACK，记录在线状态，供 ip2366_is_present() 读取 */
 
     ip2366_status_t st;
     ret = ip2366_read_status(&st);
@@ -262,9 +439,32 @@ esp_err_t ip2366_init(void)
                  esp_err_to_name(ret));
     }
 
+    /*
+     * 方案 A：把单节充满电压（Vset）覆盖成电池标签要求的 4.15V（6 串 24.9V）。
+     * 失败不致命：充电仍按 VSET 电阻默认档进行，这里只告警，由上层/日志暴露差异。
+     */
+    ret = ip2366_configure_charge_voltage();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "charge voltage config failed: %s", esp_err_to_name(ret));
+    }
+
     return ESP_OK;
 }
 
+/**
+ * @brief 查询 IP2366 是否在线（只读缓存，不重新探测）
+ *
+ * 返回开机 ip2366_init() 里 hal_i2c_probe() 的探测结果缓存 s_present。
+ * 判断依据：I2C 探测 = 向从机地址 0x75 发「START + 地址字节」，看第 9 个时钟
+ * 是否有 ACK 应答——有 ACK 说明芯片在线（s_present=true），无 ACK(NACK) 说明
+ * 不在线（未焊/未上电/地址错，s_present=false）。
+ *
+ * 注意：这是「开机时」的在线状态，不是实时探测。运行中芯片被拔掉时本函数仍
+ * 可能返回 true，需配合 ip2366_read_status() 的真实 I2C 读结果一起判断
+ * （见 service_bat_mgr.c 的 fg_ok = is_present() && read_status()==ESP_OK）。
+ *
+ * @return true 开机探测时芯片在线；false 不在线
+ */
 bool ip2366_is_present(void)
 {
     return s_present;
@@ -275,13 +475,13 @@ bool ip2366_is_present(void)
  *
  * 读取计划（共 14 次单字节事务，任一步失败立即跳 fail）：
  *   ┌────────────┬──────────────────────────┬─────────────────────────┐
- *   │ 寄存器      │ 含义                      │ 转换                     │
+ *   │ 寄存器      │ 含义                     │ 转换                    │
  *   ├────────────┼──────────────────────────┼─────────────────────────┤
  *   │ 0x31       │ 充电状态机                │ 位域拆分，见下方         │
  *   │ 0x33       │ 输入侧状态                │ 位域 + 档位表 → vbus_mv  │
- *   │ 0x34       │ Type-C 连接状态            │ 位域拆分                │
+ *   │ 0x34       │ Type-C 连接状态           │ 位域拆分                │
  *   │ 0x38       │ 故障标志                  │ 位域拆分 + 保留原始值     │
- *   │ 0x77       │ NTC 控制                  │ 仅取激励电流位            │
+ *   │ 0x77       │ NTC 控制                  │ 仅取激励电流位           │
  *   │ 0x50/0x51  │ 电池电压（mV）             │ 低字节先读，直接使用      │
  *   │ 0x52/0x53  │ 系统电压（mV）             │ 低字节先读，直接使用      │
  *   │ 0x6E/0x6F  │ 电池电流（mA，有符号）      │ 强转 int16_t             │
@@ -306,22 +506,24 @@ esp_err_t ip2366_read_status(ip2366_status_t *st)
     }
 
     memset(st, 0, sizeof(*st));
-    st->present = s_present;
+    st->present = s_present;   /* 回填在线标志（来自开机 probe 缓存） */
 
+    /* 缓存显示不在线：直接失败。即使缓存为 true，下面真实读寄存器时若芯片已被拔，
+       也会因无 ACK 返回错误落到 fail 分支，保证不把残值当有效数据。 */
     if (!s_present) {
         return ESP_ERR_NOT_FOUND;
     }
 
-    uint8_t state0 = 0;
-    uint8_t state2 = 0;
-    uint8_t typec = 0;
-    uint8_t fault = 0;
-    uint8_t ntc_ctrl = 0;
-    uint16_t vbat_mv = 0;
-    uint16_t vsys_mv = 0;
-    uint16_t ibat_raw = 0;
-    uint16_t isys_raw = 0;
-    uint16_t ntc_mv = 0;
+    uint8_t  state0     = 0;
+    uint8_t  state2     = 0;
+    uint8_t  typec      = 0;
+    uint8_t  fault      = 0;
+    uint8_t  ntc_ctrl   = 0;
+    uint16_t vbat_mv    = 0;
+    uint16_t vsys_mv    = 0;
+    uint16_t ibat_raw   = 0;
+    uint16_t isys_raw   = 0;
+    uint16_t ntc_mv     = 0;
 
     esp_err_t ret = ip2366_read_reg8(IP2366_REG_STATE_CTL0, &state0);
     if (ret != ESP_OK) goto fail;
