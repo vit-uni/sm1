@@ -515,7 +515,7 @@ int bat_adc_get_current_raw_val(void)
 
 void bat_adc_config_channel(adc_channel_t ch)
 {
-    if (s_adc_handle == NULL)
+    if (s_adc_handle_cur == NULL)
     {
         ESP_LOGE(TAG, "config channel %d failed: ADC not initialized", ch);
         return;
@@ -526,7 +526,7 @@ void bat_adc_config_channel(adc_channel_t ch)
         .bitwidth = BAT_ADC_BITWIDTH,
     };
 
-    esp_err_t ret = adc_oneshot_config_channel(s_adc_handle, ch, &chan_cfg);
+    esp_err_t ret = adc_oneshot_config_channel(s_adc_handle_cur, ch, &chan_cfg);
     if (ret != ESP_OK)
         ESP_LOGE(TAG, "channel %d config failed: %d", ch, ret);
 }

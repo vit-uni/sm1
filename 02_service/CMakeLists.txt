@@ -2,8 +2,8 @@
 # 导致 "undefined reference"（ESP-IDF 的 component 脚本模式不支持 CONFIGURE_DEPENDS）
 set(service_srcs
     "src/service_init.c"
-    "src/bat/bat_mgr.c"
-    "src/bat/bat_soc.c"
+    "src/bat/service_bat_mgr.c"
+    "src/bat/service_bat_soc.c"
     "src/motion/axis_ef.c"
     "src/motion/jog.c"
     "src/motion/service_motion_mode.c"

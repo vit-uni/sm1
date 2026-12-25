@@ -13,7 +13,7 @@
 
 #include "bsp_bat_adc.h"
 #include "common.h"
-#include "gatt_svc.h"
+#include "middleware_gatt_svc.h"
 
 #include "esp_log.h"
 #include <math.h>
