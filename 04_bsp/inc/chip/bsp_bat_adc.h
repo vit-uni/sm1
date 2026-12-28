@@ -79,6 +79,13 @@ float bat_adc_get_current_a(void);
  */
 float bat_adc_get_current_ma(void);
 
+/**
+ * @brief 获取最近一次电流采样时 INA199 的输出电压 VOUT
+ * @return 电压值，单位伏特；尚未采样时返回 0
+ * @note  返回最近一次 bat_adc_get_current_a() 读到的 VOUT，不触发新采样
+ */
+float bat_adc_get_current_vout(void);
+
 /*==============================================================================
  * 负载检测
  *============================================================================*/

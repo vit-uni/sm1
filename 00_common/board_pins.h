@@ -43,7 +43,7 @@ extern "C" {
 
 /* ===== 电池电压 / 电机电流 / 风扇 NTC（ADC） ===== */
 #define BOARD_BAT_VOLT_GPIO         GPIO_NUM_14   /* 电池电压分压 → ADC2_CH3 */
-#define BOARD_BAT_CUR_GPIO          GPIO_NUM_1    /* 电机支路电流 INA199 → ADC1_CH0 */
+#define BOARD_BAT_CUR_GPIO          GPIO_NUM_17   /* 电机支路电流 INA199 → ADC2_CH6（旧板 GPIO1/ADC1_CH0） */
 #define BOARD_FAN_NTC_GPIO          GPIO_NUM_8    /* 风扇 NTC 分压 → ADC1_CH7 */
 
 /* ===== IP2366 控制脚 ===== */

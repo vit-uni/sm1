@@ -1,11 +1,12 @@
 /**
  * @file bsp_bat_adc.c
- * @brief 电池 ADC 采集实现：电池电压（GPIO14/ADC2）+ 电机支路电流（GPIO1/ADC1）
+ * @brief 电池 ADC 采集实现：电池电压（GPIO14/ADC2_CH3）+ 电机支路电流（GPIO17/ADC2_CH6）
  *
  * 硬件说明（按原理图确认）：
  *   电池电压：VBAT_N 经 R66/R68 分压 → V_BAT → GPIO14（ADC2_CH3）
  *   电机电流：R11 = 10mΩ 串在 VBAT_N 与 V_MOTOR 之间，INA199A1 开尔文取样，
- *             增益 50，输出 VOUT 经 R26 100Ω → GPIO1（ADC1_CH0）
+ *             增益 50，输出 VOUT 经 R26 100Ω → GPIO17（ADC2_CH6；旧板为 GPIO1/ADC1_CH0）
+ *   通用通道（FAN NTC）：GPIO8（ADC1_CH7）→ 走独立 ADC1 单元，见 s_adc_handle_ntc
  *
  * 【重要：这一路是电池总放电电流的三路之一，不是全部】
  *   R11 只串在电机支路上，主控、屏幕、LDO 的功耗不经过它。
@@ -36,13 +37,13 @@
 /*
  * 衰减倍数（量程）：
  *   ADC_ATTEN_DB_12 表示 12dB 衰减，输入量程约 0~3.1V（接近芯片满量程 3.3V）。
- *   选它是因为电池满压时分压后的 V_BAT ≈ 2.90V（25.2V × 39/339），
- *   V_BAT(VADC) = VBAT_N*(R68/(R66+R68))= 25.2 * (39/339) = 2.90V
- *   必须用 12dB 才放得下；若用更小的 0dB/2.5dB（量程 0~1.1V）会直接饱和。
+ *   选它是因为电池满压时分压后的 V_BAT ≈ 1.56V（24.9V × 20/320），
+ *   V_BAT(VADC) = VBAT_N*(R68/(R66+R68))= 24.9 * (20/320) = 1.56V
+ *   12dB 量程(0~3.1V)能容纳；实际用 6dB(0~2.2V)也够且分辨率更好，暂保留 12dB。
  *   dB（分贝）是对数单位，dB（分贝）是对数单位
  *   衰减 x dB = 缩小到 10^(-x/20) 倍：所以 12dB = 10^(-12/20) ≈ 0.25 = 1/4
  *   12dB 衰减 = 电压除以约 4 倍：3.1V ÷ 4 ≈ 0.78V  （在 1.1V 基准范围内）
- *   完整关系：25.2V →（外部分压 ÷8.692）→ 2.9V →（内部衰减 ÷4）→ 0.72V → 1.1V 基准量化。
+ *   完整关系：24.9V →（外部分压 ÷16）→ 1.56V →（内部衰减 ÷4）→ 0.39V → 1.1V 基准量化。
  */
 #define BAT_ADC_ATTEN       ADC_ATTEN_DB_12      /* 12dB 衰减，量程约 0~3.1V */
 
@@ -54,7 +55,7 @@
  * 【分辨率 vs 有效精度，二者不是一回事】
  *   - 分辨率（本宏）：12bit = 2^12 = 4096 级。
  *       满量程约 3.1V 下，引脚 1 LSB ≈ 3100mV / 4096 ≈ 0.76mV；
- *       折算回电池电压还要乘分压比 8.692，即电池电压 1 LSB ≈ 0.76mV × 8.692 ≈ 6.6mV。
+ *       折算回电池电压还要乘分压比 16，即电池电压 1 LSB ≈ 0.76mV × 16 ≈ 12.2mV。
  *   - 有效精度（ENOB）：ESP32 系列 ADC 线性度与噪声较差，实际有效位数一般只有
  *       约 9bit（甚至更低），远达不到标称 12bit，引脚上真实可用精度约 10mV 量级。
  *       这正是下方 BAT_ADC_SAMPLE_NUM 软件滤波要解决的：多次取平均压噪声、抬高有效精度。
@@ -71,7 +72,7 @@
 /*
  * 电压通道采样前的建立时间（软件延迟，单位 µs）。
  *
- * 【实际硬件（按原理图）】分压节点 VBAT_N → R66(300K) → 节点 → R68(39K) → GND，
+ * 【实际硬件（按原理图）】分压节点 VBAT_N → R66(300K) → 节点 → R68(20K) → GND，
  * 节点上已并联 C56(0.1µF) 去耦电容，并经 R67(1K) 送 ADC 引脚（GPIO14）。
  * 因此采样电容 Csh(≈12pF) 的实际充电路径是 C56 → R67 → Csh，
  * 充电时间常数 τ = R67 × Csh ≈ 1K × 12pF ≈ 12ns（纳秒级），
@@ -107,18 +108,100 @@
 /*==============================================================================
  * 静态变量
  *============================================================================*/
-static adc_oneshot_unit_handle_t s_adc_handle_cur = NULL;   /* ADC1：电机电流通道 */
-static adc_oneshot_unit_handle_t s_adc_handle_vbat = NULL;  /* ADC2：电池电压通道 */
-static adc_cali_handle_t         s_cali_handle_cur = NULL;  /* ADC1 校准句柄 */
-static adc_cali_handle_t         s_cali_handle_vbat = NULL; /* ADC2 校准句柄 */
+static adc_oneshot_unit_handle_t s_adc_handle_cur = NULL;   /* 电机电流通道句柄（新板复用 ADC2 句柄） */
+static adc_oneshot_unit_handle_t s_adc_handle_vbat = NULL;  /* ADC2 单元句柄（电压 CH3 + 电流 CH6 共用） */
+static adc_cali_handle_t         s_cali_handle_cur = NULL;  /* 电流校准句柄（复用 ADC2 校准） */
+static adc_cali_handle_t         s_cali_handle_vbat = NULL; /* ADC2 校准句柄（共用） */
+
+/*
+ * 通用通道（FAN NTC 等）单独使用 ADC1 单元。
+ * 注意：这些外设仍在 ADC1 上（FAN NTC = GPIO8 = ADC1_CH7），
+ * 不能拿 ADC2 句柄去配 ADC_CHANNEL_7——ADC2_CH7 对应 GPIO18（B_EN 电机使能），
+ * adc_oneshot_config_channel() 会把该脚切成模拟口，导致 B_EN 数字输出失效、电机无电。
+ */
+static adc_oneshot_unit_handle_t s_adc_handle_ntc = NULL;   /* ADC1 单元句柄（通用通道/ NTC） */
+static adc_cali_handle_t         s_cali_handle_ntc = NULL;  /* ADC1 校准句柄 */
 
 /* INA199 输出零点（V）：由 bat_adc_calibrate_zero() 写入，未标定时为 0 */
 static float s_cur_zero_v = 0.0f;
 static bool  s_zero_cal_done = false;
 
+/* 最近一次电流采样时 INA199 的输出电压 VOUT（V），供日志/蓝牙观测 */
+static volatile float s_cur_last_vout_v = 0.0f;
+
 /*==============================================================================
  * 私有函数
  *============================================================================*/
+
+/**
+ * @brief 判断通道属于 ADC2 专用通道（电池电压/电机电流）
+ */
+static bool bat_adc_is_adc2_channel(adc_channel_t ch)
+{
+    return (ch == BAT_VOLT_CHANNEL) || (ch == CUR_ADC_CHANNEL);
+}
+
+/**
+ * @brief 按需创建通用通道所在的 ADC1 单元及校准句柄（懒初始化，只建一次）
+ *
+ * FAN NTC 等通用通道仍在 ADC1 上（GPIO8 = ADC1_CH7）；ADC2 只服务 VBAT/CUR，
+ * 两者不能用同一个句柄，否则会按 ADC2 通道号去配 GPIO（ADC2_CH7 = GPIO18 = B_EN）。
+ */
+static esp_err_t bat_adc_ntc_ensure(void)
+{
+    if (s_adc_handle_ntc != NULL)
+        return ESP_OK;
+
+    adc_oneshot_unit_init_cfg_t init_cfg = {
+        .unit_id = ADC_UNIT_1,
+    };
+    esp_err_t ret = adc_oneshot_new_unit(&init_cfg, &s_adc_handle_ntc);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "ADC1 unit init failed: %d", ret);
+        s_adc_handle_ntc = NULL;
+        return ret;
+    }
+
+    adc_cali_curve_fitting_config_t cali_cfg = {
+        .atten    = BAT_ADC_ATTEN,
+        .bitwidth = BAT_ADC_BITWIDTH,
+    };
+    cali_cfg.unit_id = ADC_UNIT_1;
+    ret = adc_cali_create_scheme_curve_fitting(&cali_cfg, &s_cali_handle_ntc);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGW(TAG, "ADC1 cali not supported, fallback to linear");
+        s_cali_handle_ntc = NULL;
+    }
+    return ESP_OK;
+}
+
+/**
+ * @brief 按通道选择 ADC 单元句柄与校准句柄
+ *   VBAT → ADC2 电压句柄；CUR → ADC2 电流句柄；其它（NTC）→ ADC1 句柄
+ */
+static void bat_adc_select_handle(adc_channel_t ch,
+                                  adc_oneshot_unit_handle_t *out_handle,
+                                  adc_cali_handle_t *out_cali)
+{
+    if (ch == BAT_VOLT_CHANNEL)
+    {
+        *out_handle = s_adc_handle_vbat;
+        *out_cali   = s_cali_handle_vbat;
+    }
+    else if (ch == CUR_ADC_CHANNEL)
+    {
+        *out_handle = s_adc_handle_cur;
+        *out_cali   = s_cali_handle_cur;
+    }
+    else
+    {
+        (void)bat_adc_ntc_ensure();
+        *out_handle = s_adc_handle_ntc;
+        *out_cali   = s_cali_handle_ntc;
+    }
+}
 
 /**
  * @brief 单次转换：读一次通道原始值，并换算成毫伏
@@ -133,11 +216,11 @@ static bool  s_zero_cal_done = false;
  */
 static bool bat_adc_read_one_mv(adc_channel_t ch, int *mv_out)
 {
-    /* 根据通道选择对应的 ADC 单元句柄与校准句柄：电池电压走 ADC2，电流走 ADC1 */
-    adc_oneshot_unit_handle_t handle = (ch == BAT_VOLT_CHANNEL)
-                                       ? s_adc_handle_vbat : s_adc_handle_cur;
-    adc_cali_handle_t cali = (ch == BAT_VOLT_CHANNEL)
-                             ? s_cali_handle_vbat : s_cali_handle_cur;
+    /* 根据通道选择对应的 ADC 单元句柄与校准句柄：
+     * VBAT/CUR 走 ADC2，其它通用通道（FAN NTC）走 ADC1 */
+    adc_oneshot_unit_handle_t handle = NULL;
+    adc_cali_handle_t cali = NULL;
+    bat_adc_select_handle(ch, &handle, &cali);
 
     if (handle == NULL) {
         return false;
@@ -178,8 +261,10 @@ static bool bat_adc_read_one_mv(adc_channel_t ch, int *mv_out)
  */
 static float bat_adc_read_channel_voltage(adc_channel_t ch)
 {
-    adc_oneshot_unit_handle_t handle = (ch == BAT_VOLT_CHANNEL)
-                                       ? s_adc_handle_vbat : s_adc_handle_cur;
+    adc_oneshot_unit_handle_t handle = NULL;
+    adc_cali_handle_t cali = NULL;
+    bat_adc_select_handle(ch, &handle, &cali);
+    (void)cali;
     if (handle == NULL) return 0.0f;
 
     if (ch == BAT_VOLT_CHANNEL) {
@@ -206,19 +291,21 @@ static float bat_adc_read_channel_voltage(adc_channel_t ch)
  *
  * 内部全部走 ESP-IDF esp_adc 驱动，本函数不直接操作 ADC 寄存器。按顺序做三件事：
  *
- *   1. adc_oneshot_new_unit() ×2
- *        创建两个 ADC 单元句柄（电池电压走 ADC2，电机电流走 ADC1）：
- *        - s_adc_handle_cur  = ADC1（CUR_ADC_UNIT），电流通道；
- *        - s_adc_handle_vbat = ADC2（BAT_VOLT_ADC_UNIT），电压通道。
+ *   1. adc_oneshot_new_unit() ×1
+ *        新板电压、电流都在 ADC2 单元上，只创建一次 ADC2 句柄，
+ *        电流通道复用电压通道句柄（s_adc_handle_cur = s_adc_handle_vbat）：
+ *        - s_adc_handle_vbat = ADC2（BAT_VOLT_ADC_UNIT），电压 + 电流共用。
  *
  *   2. adc_oneshot_config_channel() ×2
- *        分别在各自单元上配置通道的「衰减 + 位宽」，两通道用同一套 chan_cfg：
+ *        在同一 ADC2 单元上配置两个通道（电压 CH3 + 电流 CH6）的「衰减 + 位宽」，
+ *        两通道共用同一套 chan_cfg：
  *        - chan_cfg.atten    = BAT_ADC_ATTEN（12dB）   → 输入量程约 0~3.1V；
  *        - chan_cfg.bitwidth = BAT_ADC_BITWIDTH（12bit）→ 分辨率 0~4095。
  *
- *   3. adc_cali_create_scheme_curve_fitting() ×2
- *        分别为两个单元创建曲线拟合校准句柄：读取 eFuse 出厂校准值，建立 raw→电压
- *        的校准曲线，之后每次采样由 adc_cali_raw_to_voltage() 把 raw 代入曲线换算。
+ *   3. adc_cali_create_scheme_curve_fitting() ×1
+ *        为 ADC2 单元创建曲线拟合校准句柄（校准按单元而非通道），电流通道复用同一句柄：
+ *        读取 eFuse 出厂校准值，建立 raw→电压的校准曲线，之后每次采样由
+ *        adc_cali_raw_to_voltage() 把 raw 代入曲线换算。
  *        - cali_cfg 的 unit_id/atten/bitwidth 必须与第 2 步一致，否则校准失效。
  *
  * 任一步失败即返回（不阻塞启动），此时对应句柄保持 NULL，
@@ -232,29 +319,23 @@ void bat_adc_init(void)
     ESP_LOGI(TAG, "Initializing battery ADC...");
 
     /*
-     * 1. 创建两个 ADC 单元句柄：
-     *      s_adc_handle_cur  = ADC1（电机电流，GPIO1）
-     *      s_adc_handle_vbat = ADC2（电池电压，GPIO14）
+     * 1. 创建 ADC 单元句柄：
+     *      新板电压、电流都在 ADC2 上，只建一个 ADC2 句柄，电流通道复用该句柄。
+     *      s_adc_handle_vbat = ADC2（电池电压 GPIO14/CH3 + 电机电流 GPIO17/CH6 共用）
      */
     adc_oneshot_unit_init_cfg_t init_cfg = {
-        .unit_id = CUR_ADC_UNIT,
+        .unit_id = BAT_VOLT_ADC_UNIT,
     };
-    esp_err_t ret = adc_oneshot_new_unit(&init_cfg, &s_adc_handle_cur);
+    esp_err_t ret = adc_oneshot_new_unit(&init_cfg, &s_adc_handle_vbat);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "ADC1(电流) unit init failed: %d", ret);
+        ESP_LOGE(TAG, "ADC2 unit init failed: %d", ret);
         return;
     }
-
-    init_cfg.unit_id = BAT_VOLT_ADC_UNIT;
-    ret = adc_oneshot_new_unit(&init_cfg, &s_adc_handle_vbat);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "ADC2(电压) unit init failed: %d", ret);
-        return;
-    }
+    s_adc_handle_cur = s_adc_handle_vbat;   /* 电流通道复用 ADC2 句柄 */
 
     /*
      * 2. 配置两个通道（电压 + 电流）的衰减与位宽，两通道共用同一套 chan_cfg：
-     *      atten    = BAT_ADC_ATTEN（12dB）    → 输入量程约 0~3.1V（放得下分压后的 2.9V）
+     *      atten    = BAT_ADC_ATTEN（12dB）    → 输入量程约 0~3.1V（放得下分压后的 1.56V）
      *      bitwidth = BAT_ADC_BITWIDTH（12bit）→ 分辨率 0~4095
      */
     adc_oneshot_chan_cfg_t chan_cfg = {
@@ -269,7 +350,7 @@ void bat_adc_init(void)
         return;
     }
 
-    // 2.2 配电流通道（ADC1）
+    // 2.2 配电流通道（ADC2，与电压共用单元）
     ret = adc_oneshot_config_channel(s_adc_handle_cur, CUR_ADC_CHANNEL, &chan_cfg);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "CUR channel config failed: %d", ret);
@@ -277,9 +358,7 @@ void bat_adc_init(void)
     }
 
     /*
-     * 3. 分别创建两个单元的曲线拟合校准句柄（一次性，不是每次采样都调）：
-     *      s_cali_handle_cur  = ADC1（电流）
-     *      s_cali_handle_vbat = ADC2（电压）
+     * 3. 创建 ADC2 单元的曲线拟合校准句柄（校准按单元而非通道，电压/电流共用）：
      *    adc_cali_create_scheme_curve_fitting() 读取 eFuse 出厂校准特征值，拟合出
      *    raw 原始值 → 真实电压(mV) 的曲线；之后每次采样由 adc_cali_raw_to_voltage()
      *    代入曲线消除芯片间差异和非线性误差。cali_cfg 的 unit_id/atten/bitwidth
@@ -291,21 +370,15 @@ void bat_adc_init(void)
         .bitwidth = BAT_ADC_BITWIDTH,
     };
 
-    cali_cfg.unit_id = CUR_ADC_UNIT;
-    ret = adc_cali_create_scheme_curve_fitting(&cali_cfg, &s_cali_handle_cur);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "ADC1 cali not supported, fallback to linear");
-        s_cali_handle_cur = NULL;
-    }
-
     cali_cfg.unit_id = BAT_VOLT_ADC_UNIT;
     ret = adc_cali_create_scheme_curve_fitting(&cali_cfg, &s_cali_handle_vbat);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "ADC2 cali not supported, fallback to linear");
         s_cali_handle_vbat = NULL;
     }
+    s_cali_handle_cur = s_cali_handle_vbat;   /* 电流通道复用 ADC2 校准句柄 */
 
-    ESP_LOGI(TAG, "Battery ADC initialized: VBAT=CH%d(ADC2), CUR=CH%d(ADC1)",
+    ESP_LOGI(TAG, "Battery ADC initialized: VBAT=CH%d, CUR=CH%d (both ADC2)",
              BAT_VOLT_CHANNEL, CUR_ADC_CHANNEL);
 }
 
@@ -391,7 +464,7 @@ bool bat_adc_zero_calibrated(void)
 /**
  * @brief 读电池组实际电压（伏特）
  *
- * 读回 ADC 引脚电压后乘分压比 BAT_VOLT_DIV_RATIO(8.692)，
+ * 读回 ADC 引脚电压后乘分压比 BAT_VOLT_DIV_RATIO(16)，
  * 还原成电池组真实电压（因为 VBAT_N 经过 R66/R68 分压才接到 GPIO14）。
  */
 float bat_adc_get_voltage(void)
@@ -419,6 +492,7 @@ float bat_adc_get_voltage(void)
 float bat_adc_get_current_a(void)
 {
     float vout = bat_adc_read_channel_voltage(CUR_ADC_CHANNEL);
+    s_cur_last_vout_v = vout;   /* 记录 VOUT，供上层日志/蓝牙观测 */
 
     /*
      * 先扣零点再换算：VOUT = I × R_shunt × Gain + V_offset
@@ -450,6 +524,17 @@ float bat_adc_get_current_ma(void)
     return bat_adc_get_current_a() * 1000.0f;
 }
 
+/**
+ * @brief 获取最近一次电流采样时 INA199 的输出电压 VOUT
+ * @return 电压值，单位伏特；尚未采样时返回 0
+ * @note  不是现采一次，而是返回 bat_adc_get_current_a() 最近一次读到的 vout，
+ *        便于把原始 VOUT 与换算电流一起打印观察
+ */
+float bat_adc_get_current_vout(void)
+{
+    return s_cur_last_vout_v;
+}
+
 /*==============================================================================
  * 负载检测
  *============================================================================*/
@@ -467,15 +552,32 @@ bool bat_adc_is_load_detected(void)
 }
 
 /*==============================================================================
- * 通用通道（NTC 等复用同一个 ADC1 单元，避免重复 adc_oneshot_new_unit 冲突）
+ * 通用通道（NTC 等走独立的 ADC1 单元，避免与 ADC2 的 VBAT/CUR 冲突）
  *============================================================================*/
 
 void bat_adc_config_channel(adc_channel_t ch)
 {
-    if (s_adc_handle_cur == NULL)
+    adc_oneshot_unit_handle_t handle;
+
+    if (bat_adc_is_adc2_channel(ch))
     {
-        ESP_LOGE(TAG, "config channel %d failed: ADC not initialized", ch);
-        return;
+        /* VBAT / CUR：沿用 ADC2 句柄 */
+        if (s_adc_handle_cur == NULL)
+        {
+            ESP_LOGE(TAG, "config channel %d failed: ADC not initialized", ch);
+            return;
+        }
+        handle = s_adc_handle_cur;
+    }
+    else
+    {
+        /* FAN NTC 等通用通道：走 ADC1，不能拿 ADC2 句柄配（ADC2_CH7 = GPIO18 = B_EN） */
+        if (bat_adc_ntc_ensure() != ESP_OK)
+        {
+            ESP_LOGE(TAG, "config channel %d failed: ADC1 init failed", ch);
+            return;
+        }
+        handle = s_adc_handle_ntc;
     }
 
     adc_oneshot_chan_cfg_t chan_cfg = {
@@ -483,7 +585,7 @@ void bat_adc_config_channel(adc_channel_t ch)
         .bitwidth = BAT_ADC_BITWIDTH,
     };
 
-    esp_err_t ret = adc_oneshot_config_channel(s_adc_handle_cur, ch, &chan_cfg);
+    esp_err_t ret = adc_oneshot_config_channel(handle, ch, &chan_cfg);
     if (ret != ESP_OK)
         ESP_LOGE(TAG, "channel %d config failed: %d", ch, ret);
 }

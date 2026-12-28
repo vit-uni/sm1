@@ -9,40 +9,42 @@
 
 /* ---------- ADC ---------- */
 /*
- * ADC 单元：电池电压用 ADC2、电机电流用 ADC1（两者分属不同单元，需分别建句柄）。
+ * ADC 单元：电池电压、电机电流在新板都走 ADC2（共用 ADC2 单元）。
  *   - 电池电压：GPIO14 = ADC2_CH3
- *   - 电机电流：GPIO1  = ADC1_CH0
+ *   - 电机电流：GPIO17 = ADC2_CH6（旧板 GPIO1 = ADC1_CH0，新板 GPIO1 已让给 LED）
  */
 #define BAT_VOLT_ADC_UNIT       ADC_UNIT_2      /* 电池电压采样用 ADC2 */
-#define CUR_ADC_UNIT            ADC_UNIT_1      /* 电机电流采样用 ADC1 */
+#define CUR_ADC_UNIT            ADC_UNIT_2      /* 电机电流采样用 ADC2（旧板 ADC1/GPIO1） */
 
 /*
  * 电池电压采样通道（ADC2_CH3，对应 GPIO14）：
- *   采「电池组电压」—— VBAT_N 经 R66(300K)/R68(39K) 分压后得到 V_BAT，
- *   满压 24.9V 时约 2.86V 送到本通道。原始读数经 bat_adc_get_voltage()
- *   乘分压比 BAT_VOLT_DIV_RATIO(8.692) 还原成真实电池电压。
+ *   采「电池组电压」—— VBAT_N 经 R66(300K)/R68(20K) 分压后得到 V_BAT，
+ *   满压 24.9V 时约 1.56V 送到本通道。原始读数经 bat_adc_get_voltage()
+ *   乘分压比 BAT_VOLT_DIV_RATIO(16) 还原成真实电池电压。
  */
 #define BAT_VOLT_CHANNEL        ADC_CHANNEL_3
 
 /*
- * 电机电流采样通道（ADC1_CH0，对应 GPIO1）：
+ * 电机电流采样通道（ADC2_CH6，对应 GPIO17；旧板 GPIO1 = ADC1_CH0）：
  *   采「电机支路电流」—— R11(10mΩ) 串在 VBAT_N 与 V_MOTOR 之间，经 INA199A1
  *   开尔文取样（增益 50）后输出 VOUT = I × 0.01Ω × 50 = I × 0.5，送到本通道。
  *   原始读数经 bat_adc_get_current_a() 扣零点、除以 (SHUNT_RESISTOR × INA199_GAIN)
  *   还原成电机电流（安培）。
+ *   新板 GPIO1 已让给 LED，电流采样迁到 GPIO17。
  */
-#define CUR_ADC_CHANNEL         ADC_CHANNEL_0
+#define CUR_ADC_CHANNEL         ADC_CHANNEL_6
 
 /*
  * 分压比：(R66 + R68) / R68
  *
- * 依据原理图 ESP32-S3_V13.pdf：R66 = 300K，R68 = 39K，
- *   (300 + 39) / 39 = 8.692，与《2.1、电池管理数据采样分析》一致。
+ * R66 = 300K，R68 = 20K（原 39K，因 LM321 运放 3.3V 供电下输入共模上限约
+ * 1.8V、输出约 2.3V，满压时分压 2.86V 会饱和，故 R68 由 39K 改为 20K），
+ *   (300 + 20) / 20 = 16。
  *
- * 校验：24.9V × 39/339 = 2.86V，落在 ATTN12（约 3.1V）量程内，D11(3.3V)
- * 稳压管工作在拐点附近仅作钳位保护，不参与分压。上板后建议用万用表复核一次。
+ * 校验：24.9V × 20/320 = 1.56V，落在 LM321 线性区（输入≤1.8V）及
+ * ATTN12（约 3.1V）量程内。上板后建议用万用表复核一次。
  */
-#define BAT_VOLT_DIV_RATIO      8.692f
+#define BAT_VOLT_DIV_RATIO      16.0f
 
 /* ---------- INA199 ---------- */
 #define INA199_GAIN             50.0f

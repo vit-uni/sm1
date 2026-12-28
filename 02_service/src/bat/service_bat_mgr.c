@@ -1,4 +1,5 @@
 #include "service_bat_mgr.h"
+#include <stdio.h>
 #include <string.h>
 #include <math.h>
 #include "freertos/FreeRTOS.h"
@@ -10,6 +11,7 @@
 #include "bsp_bat_hw.h"
 #include "bsp_fuel_gauge.h"
 #include "bsp_sensor.h"
+#include "middleware_gatt_svc.h"
 
 static const char *TAG = "BAT_MGR";
 
@@ -383,6 +385,28 @@ static void report_ble(void)
 }
 
 /**
+ * @brief BLE 文本调试上报：电池电压 + 电机电流（蓝牙助手直接可见）
+ *
+ * 每秒发一条 ASCII 文本，例如 "V22.88 I9970 O3.155"：
+ *   V = 电池电压(V)，I = 电机电流(mA)，O = INA199 输出 VOUT(V)。
+ * 必须控制在 20 字节内：APP 不发起 MTU 协商时 ATT_MTU=23，
+ * 单条通知有效载荷只有 MTU-3=20 字节，超长部分会被截断（如 "(VO"）。
+ * 串口日志保留完整格式（含 "VOUT = "），蓝牙端用短字段。
+ * 未连接时 send_notification 内部直接返回，安全。
+ */
+static void report_bat_text_ble(void)
+{
+    char msg[24];
+    int n = snprintf(msg, sizeof(msg), "V%.2f I%d O%.3f",
+                     s_voltage, (int)(s_motor_current_ma + 0.5f),
+                     bat_adc_get_current_vout());
+    if (n > (int)sizeof(msg) - 1)
+        n = (int)sizeof(msg) - 1;
+    if (n > 0)
+        send_notification(current_conn_handle, (uint8_t *)msg, (uint16_t)n);
+}
+
+/**
  * @brief 电池管理主任务（独立 FreeRTOS 任务，每秒一个采样周期）
  *
  * 每个周期做 4 件事：
@@ -415,9 +439,12 @@ void bat_mgr_task(void *arg)
 
         report_ble();
 
+        /* 文本调试上报：每秒把 V_BAT 与 I_motor 发给蓝牙助手 */
+        report_bat_text_ble();
+
         /* 调试日志：周期性打印 ADC 采样链路（电压/电机电流/系统电流/充放电流/SOC） */
-        ESP_LOGI(TAG, "采样: V_BAT=%.2fV I_motor=%.1fmA I_sys=%.0fmA I_dis=%.1fmA I_chg=%.1fmA I_otg=%.1fmA soc=%.1f%%",
-                 s_voltage, s_motor_current_ma, s_sys_current_ma,
+        ESP_LOGI(TAG, "采样: V_BAT=%.2fV I_motor=%.1fmA (VOUT = %.3fV) I_sys=%.0fmA I_dis=%.1fmA I_chg=%.1fmA I_otg=%.1fmA soc=%.1f%%",
+                 s_voltage, s_motor_current_ma, bat_adc_get_current_vout(), s_sys_current_ma,
                  s_dischg_current_ma, s_chg_current_ma, s_otg_current_ma, bat_soc_get());
 
         vTaskDelay(pdMS_TO_TICKS(1000));   /* 1s 采样周期 */

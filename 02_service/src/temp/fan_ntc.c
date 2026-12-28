@@ -97,7 +97,8 @@ static void fan_ntc_report_task(void *arg)
  *============================================================================*/
 void fan_ntc_init(void)
 {
-    /* 复用 bat_adc 已创建的 ADC1 单元，避免重复 adc_oneshot_new_unit 冲突 */
+    /* 通用通道交给 bat_adc 按 ADC1 单元配置（GPIO8=ADC1_CH7）；
+     * 不能落到 ADC2 上——ADC2_CH7 是 GPIO18(B_EN)，会被配成模拟口导致电机无电 */
     bat_adc_config_channel(FAN_NTC_ADC_CHANNEL);
 
     float t = fan_ntc_get_celsius();
