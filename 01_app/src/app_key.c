@@ -1,5 +1,6 @@
 #include "app_key.h"
 #include "common.h"
+#include "board_pins.h"
 #include "bsp_key.h"
 #include "bsp_beep.h"
 #include "bsp_ws2812.h"
@@ -38,8 +39,7 @@
 #define BOOT_HOLD_MS  2000   /* 开机：6 灯全亮保持 2S，之后前 3 灯常亮 */
 #define SHUTDOWN_MS   2000   /* 关机：6 灯红保持 2S，之后驱动板下电 */
 
-/* 红外报警开关（IR_ALARM_ENABLE / IR_TEST_MODE）统一定义在 bsp_ir_safety.h，
- * 避免两个文件各写一份导致"只打印"却仍被停机。 */
+/* 红外报警开关（IR_ALARM_ENABLE）定义在 bsp_ir_safety.h */
 
 /* ===== 电源状态机 ===== */
 typedef enum
@@ -91,9 +91,7 @@ static void led_show_on(void)
 void app_key_task(void *param)
 {
     power_state_t state = PWR_OFF;
-#if IR_ALARM_ENABLE || !IR_TEST_MODE
     bool ir_alarm = false;
-#endif
 
     /* 上电成功指示：第一颗灯亮蓝色，等待按键开机 */
     ws2812_set_all(0, 0, 0);
@@ -108,15 +106,14 @@ void app_key_task(void *param)
         int key_level = key_power_level();
         if (s_last_key_level == 1 && key_level == 0)
         {
-            ESP_LOGI(TAG, "KEY pressed (GPIO%d)", (int)KEY_POWER_GPIO);
+            ESP_LOGI(TAG, "KEY pressed (GPIO%d)", (int)BOARD_KEY_POWER_GPIO);
         }
         else if (s_last_key_level == 0 && key_level == 1)
         {
-            ESP_LOGI(TAG, "KEY released (GPIO%d)", (int)KEY_POWER_GPIO);
+            ESP_LOGI(TAG, "KEY released (GPIO%d)", (int)BOARD_KEY_POWER_GPIO);
         }
         s_last_key_level = key_level;
 
-#if IR_ALARM_ENABLE || !IR_TEST_MODE
         /* ===== 红外触发处理 =====
          * 当前策略：只亮红灯提示，不停电机、不蜂鸣 */
         if (ir_safety_is_obstacle())
@@ -148,7 +145,6 @@ void app_key_task(void *param)
 #endif
             ESP_LOGI(TAG, "IR alarm cleared");
         }
-#endif
 
         switch (state)
         {
@@ -276,9 +272,7 @@ void app_key_task(void *param)
             ws2812_set_all(0, 0, 0);
             ws2812_set_pixel(0, C_BLUE_R, C_BLUE_G, C_BLUE_B);
             ws2812_refresh();
-#if IR_ALARM_ENABLE || !IR_TEST_MODE
             ir_alarm = false;
-#endif
             ESP_LOGI(TAG, "shutdown done -> OFF, motor power off");
             state = PWR_OFF;
             break;

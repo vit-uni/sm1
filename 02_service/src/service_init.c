@@ -14,8 +14,7 @@ void service_init(void)
     hall_report_init();
     speed_report_init();
 
-    /* 红外只报警（红灯），不停电机：不注册停机回调。
-     * 若将来要恢复联锁，改为 ir_safety_register_stop_cb(motion_mode_stop); */
+    /* 红外只报警（红灯），不停电机，无停机回调 */
 
     /*
      * 电池服务：初始化放在这里而不是 device_init()，因为零点标定需要

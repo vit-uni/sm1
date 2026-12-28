@@ -198,7 +198,7 @@ esp_err_t ip2366_configure_charge_voltage(void);
 /**
  * @brief 配置 IP2366 的 INT 引脚为普通输入（不用中断，纯电平判断）
  *
- * 引脚号与有效电平定义在 bsp_bat_hw.h：IP2366_INT_GPIO / IP2366_INT_ACTIVE_LEVEL。
+ * 引脚号定义在 00_common/board_pins.h：BOARD_IP2366_INT_GPIO，有效电平为 IP2366_INT_ACTIVE_LEVEL。
  * 成功后会置位内部标志 s_int_inited，之后 read_reg8 才开始做窗口检查。
  *
  * @return ESP_OK 成功；其他为 gpio_config 失败原因

@@ -38,24 +38,12 @@ typedef struct __attribute__((packed)) {
 esp_err_t   bat_mgr_init(void);
 void        bat_mgr_task(void *arg);
 bat_state_t bat_mgr_get_state(void);
-int         bat_mgr_get_soc(void);
-float       bat_mgr_get_voltage(void);
-/* 电池总放电电流（电机 + 系统 + OTG），用于 SOC 积分与剩余时间估算 */
-float       bat_mgr_get_current(void);
-/* 电机支路电流（INA199 / GPIO1），电池总放电电流的三路之一 */
-float       bat_mgr_get_motor_current(void);
-/* 设置系统负载电流 I_SYS（模型估算，见 bsp_bat_hw.h 的 BAT_SYS_IDLE/ACTIVE_MA） */
-void        bat_mgr_set_sys_current_ma(float ma);
 
 /* SOC 模块 */
 /* 电压 → SOC（分段线性插值，带小数） */
 float       voltage_to_soc_f(float vpack);
-/* 电压 → SOC（整数%，用于对外上报） */
-int         voltage_to_soc(float vpack);
 /* 库仑积分主入口：放电电流 + 充电电流（来自 IP2366）双路输入 */
 void        coulomb_update_ext(float dischg_ma, float chg_ma, bool charging);
-/* 兼容接口：只有一路电流时使用（充电态按充电电流解释） */
-void        coulomb_update(float current_ma, bool charging);
 float       bat_soc_get(void);
 void        bat_soc_set(float s);
 

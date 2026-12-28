@@ -116,9 +116,6 @@ int axis_ef_set_speed_level(uint8_t level);
 uint16_t axis_ef_get_speed_ef(void);
 uint16_t axis_ef_get_speed_fe(void);
 
-/** @brief 当前速度档位 0/1/2，非标准值时返回 0xFF */
-uint8_t axis_ef_get_speed_level(void);
-
 /*==============================================================================
  * 状态查询
  *============================================================================*/

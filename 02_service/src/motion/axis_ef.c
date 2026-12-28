@@ -312,14 +312,12 @@ static void axis_ef_task(void *arg)
 
         if (s_running)
         {
-#if !IR_TEST_MODE
             if (ir_safety_is_obstacle())
             {
                 ESP_LOGW(TAG, "obstacle detected, abort EF run");
                 axis_ef_stop();
             }
             else
-#endif
             {
                 ef_tick();
 
@@ -537,17 +535,6 @@ int axis_ef_set_speed_level(uint8_t level)
 
 uint16_t axis_ef_get_speed_ef(void) { return s_speed_ef; }
 uint16_t axis_ef_get_speed_fe(void) { return s_speed_fe; }
-
-uint8_t axis_ef_get_speed_level(void)
-{
-    if (s_speed_ef == SPEED_LOW && s_speed_fe == SPEED_LOW)
-        return 0;
-    if (s_speed_ef == SPEED_MID && s_speed_fe == SPEED_MID)
-        return 1;
-    if (s_speed_ef == SPEED_HIGH && s_speed_fe == SPEED_HIGH)
-        return 2;
-    return 0xFF; /* 两向不同速 */
-}
 
 /*==============================================================================
  * 状态查询

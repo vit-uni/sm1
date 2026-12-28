@@ -144,11 +144,6 @@ static int jog_start(bool forward, uint8_t dist_code, bool round_trip)
     return 0;
 }
 
-int jog_move_distance(bool forward, uint8_t dist_code)
-{
-    return jog_start(forward, dist_code, false);
-}
-
 int jog_set_default_dist(uint8_t dist_code)
 {
     if (dist_code >= JOG_DIST_NUM)

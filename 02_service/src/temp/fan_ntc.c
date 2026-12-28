@@ -1,6 +1,6 @@
 /**
  * @file fan_ntc.c
- * @brief 风扇 NTC 温度采集 + 5s 蓝牙上报
+ * @brief 风扇 NTC 温度采集 + 30s 蓝牙上报
  *
  * 电路：3.3V — R60 10K — FAN NTC 节点(→GPIO8/ADC1_CH7) — NTC 50K — GND
  * 换算：
@@ -64,13 +64,8 @@ float fan_ntc_get_celsius(void)
     return s_last_celsius;
 }
 
-bool fan_ntc_read_ok(void)
-{
-    return isfinite(s_last_celsius);
-}
-
 /*==============================================================================
- * 5s 上报任务：ASCII 文本走 0xFFF2 通知，蓝牙调试助手可直接显示
+ * 30s 上报任务：ASCII 文本走 0xFFF2 通知，蓝牙调试助手可直接显示
  *============================================================================*/
 static void fan_ntc_report_task(void *arg)
 {

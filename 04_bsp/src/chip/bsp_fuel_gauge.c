@@ -128,18 +128,3 @@ esp_err_t bsp_fuel_gauge_read_status(bsp_fuel_gauge_status_t *st)
 
     return ESP_OK;
 }
-
-/**
- * @brief 读芯片单个寄存器（调试/诊断用）
- *
- * 转发到 ip2366_read_reg8()，供串口调试直接读 IP2366 的某个寄存器。
- *
- * @param reg   寄存器地址
- * @param value 输出参数，接收读到的 1 字节寄存器值
- * @return ESP_OK 成功；其他为 I2C 读取错误
- */
-esp_err_t bsp_fuel_gauge_read_register(uint8_t reg, uint8_t *value)
-{
-    /* 直接转发到 IP2366 专用驱动 */
-    return ip2366_read_reg8(reg, value);
-}

@@ -72,7 +72,7 @@
  * 电压通道采样前的建立时间（软件延迟，单位 µs）。
  *
  * 【实际硬件（按原理图）】分压节点 VBAT_N → R66(300K) → 节点 → R68(39K) → GND，
- * 节点上已并联 C56(0.1µF) 去耦电容，并经 R67(1K) 送 ADC 引脚（GPIO2）。
+ * 节点上已并联 C56(0.1µF) 去耦电容，并经 R67(1K) 送 ADC 引脚（GPIO14）。
  * 因此采样电容 Csh(≈12pF) 的实际充电路径是 C56 → R67 → Csh，
  * 充电时间常数 τ = R67 × Csh ≈ 1K × 12pF ≈ 12ns（纳秒级），
  * 远小于硬件采样窗口，采样瞬间从本地 C56 取电、几乎不跌（ΔV ≈ Csh/C56 ≈ 0.012%）。
@@ -392,23 +392,12 @@ bool bat_adc_zero_calibrated(void)
  * @brief 读电池组实际电压（伏特）
  *
  * 读回 ADC 引脚电压后乘分压比 BAT_VOLT_DIV_RATIO(8.692)，
- * 还原成电池组真实电压（因为 VBAT_N 经过 R66/R68 分压才接到 GPIO2）。
+ * 还原成电池组真实电压（因为 VBAT_N 经过 R66/R68 分压才接到 GPIO14）。
  */
 float bat_adc_get_voltage(void)
 {
     float v_adc = bat_adc_read_channel_voltage(BAT_VOLT_CHANNEL);
     return v_adc * BAT_VOLT_DIV_RATIO;
-}
-
-/**
- * @brief 读电池电压 ADC 引脚上的原始电压（伏特，未乘分压比）
- *
- * 返回的是 GPIO2 上实际看到的电压（约 0~2.9V），用于调试时核对分压电路。
- * 业务层要的是电池组电压，应使用 bat_adc_get_voltage()。
- */
-float bat_adc_get_voltage_raw(void)
-{
-    return bat_adc_read_channel_voltage(BAT_VOLT_CHANNEL);
 }
 
 /*==============================================================================
@@ -425,7 +414,7 @@ float bat_adc_get_voltage_raw(void)
  *   4. 负值/低于死区(4mA)一律归 0，压掉残余噪声。
  *
  * 注意：这是「电机支路」电流（R11 串在 VBAT_N 与 V_MOTOR 之间），
- * 是电池总放电电流三路之一（I_motor），不是总电流；总电流用 bat_mgr_get_current()。
+ * 是电池总放电电流三路之一（I_motor），不是总电流；总电流由电池服务内部合成。
  */
 float bat_adc_get_current_a(void)
 {
@@ -475,38 +464,6 @@ float bat_adc_get_current_ma(void)
 bool bat_adc_is_load_detected(void)
 {
     return bat_adc_get_current_a() > CURRENT_THRESHOLD_A;
-}
-
-/*==============================================================================
- * 原始值读取（调试用）
- *============================================================================*/
-
-/**
- * @brief 读电池电压通道的原始 ADC 值（0~4095），调试用
- * 它们是调试/排障预留接口，不是采集主链路：
- * 只做一次转换、不做滤波与换算，供串口调试核对分压/通道是否正确。
- * ADC 未初始化时返回 0。
- */
-int bat_adc_get_voltage_raw_val(void)
-{
-    if (s_adc_handle_vbat == NULL) return 0;
-    int raw = 0;
-    adc_oneshot_read(s_adc_handle_vbat, BAT_VOLT_CHANNEL, &raw);
-    return raw;
-}
-
-/**
- * @brief 读电流通道的原始 ADC 值（0~4095），调试用
- * 它们是调试/排障预留接口，不是采集主链路：
- * 只做一次转换、不做滤波与换算，供串口调试核对 INA199 输出是否正常。
- * ADC 未初始化时返回 0。
- */
-int bat_adc_get_current_raw_val(void)
-{
-    if (s_adc_handle_cur == NULL) return 0;
-    int raw = 0;
-    adc_oneshot_read(s_adc_handle_cur, CUR_ADC_CHANNEL, &raw);
-    return raw;
 }
 
 /*==============================================================================

@@ -11,6 +11,7 @@
  */
 
 #include "test_ab.h"
+#include "common.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
@@ -47,6 +48,8 @@ static volatile uint16_t current_speed = TEST_AB_DEFAULT_SPEED;
 
 /** 任务句柄 */
 static TaskHandle_t test_task_handle = NULL;
+
+static void test_ab_task(void *arg);
 
 /*==============================================================================
  * 私有函数
@@ -240,8 +243,6 @@ bool test_ab_start(void)
 
 void test_ab_stop(void)
 {
-    ESP_LOGW(TAG, ">>> test_ab_stop() CALLED! <<<"); // ⭐ 加这行
-
     if (!is_running && current_state == TEST_AB_IDLE)
     {
         ESP_LOGW(TAG, "TEST_AB not running");
@@ -262,7 +263,6 @@ bool test_ab_is_configured(void) { return is_configured; }
 
 bool test_ab_is_running(void)
 {
-    ESP_LOGW(TAG, "test_ab_is_running() called, is_running=%d", is_running); // ⭐ 加这行
     return is_running;
 }
 
@@ -280,29 +280,6 @@ void test_ab_clear_config(void)
     ESP_LOGI(TAG, "TEST_AB config cleared");
 }
 
-test_ab_state_t test_ab_get_state(void) { return current_state; }
-
-const char *test_ab_get_state_name(void)
-{
-    switch (current_state)
-    {
-    case TEST_AB_IDLE:
-        return "IDLE";
-    case TEST_AB_FORWARD:
-        return "FORWARD";
-    case TEST_AB_BACKWARD:
-        return "BACKWARD";
-    case TEST_AB_STOPPING:
-        return "STOPPING";
-    default:
-        return "UNKNOWN";
-    }
-}
-
-uint32_t test_ab_get_loop_count(void) { return loop_count; }
-
-uint16_t test_ab_get_speed(void) { return current_speed; }
-
 /**
  * @brief 设置 TEST_AB 运行速度（运行中调速）
  * @param speed 目标速度
@@ -315,7 +292,7 @@ void test_ab_set_speed(uint16_t speed)
     }
 
     current_speed = speed;
-    motor_set_speed_direct(speed); // ⭐ 立即改 PWM
+    motor_set_speed_direct(speed);
 
     ESP_LOGI(TAG, "TEST_AB speed changed to %d", speed);
 }
@@ -324,9 +301,9 @@ void test_ab_set_speed(uint16_t speed)
  * 主任务实现
  *============================================================================*/
 
-void test_ab_task(void *arg)
+static void test_ab_task(void *arg)
 {
-    // ⭐ 注册到看门狗
+    // 注册到看门狗
     esp_err_t err = esp_task_wdt_add(NULL);
     if (err == ESP_OK)
     {
@@ -345,7 +322,7 @@ void test_ab_task(void *arg)
     while (1)
     {
 
-        /* ⭐ 每次循环喂狗 */
+        /* 每次循环喂狗 */
         if (esp_task_wdt_status(NULL) == ESP_OK)
         {
             esp_task_wdt_reset();
@@ -550,11 +527,6 @@ void test_hall_travel_stop(void)
         motor_stop();
         ESP_LOGW(TAG, "stopped by command");
     }
-}
-
-bool test_hall_travel_is_running(void)
-{
-    return s_ht_running;
 }
 
 /*==============================================================================

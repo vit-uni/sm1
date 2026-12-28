@@ -1,9 +1,10 @@
 #pragma once
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
+#include "board_pins.h"
 /* ============================================================
  * 电池管理硬件配置
- * IO 已从原理图确认
+ * IO 定义统一在 00_common/board_pins.h
  * ============================================================ */
 
 /* ---------- ADC ---------- */
@@ -21,7 +22,6 @@
  *   满压 24.9V 时约 2.86V 送到本通道。原始读数经 bat_adc_get_voltage()
  *   乘分压比 BAT_VOLT_DIV_RATIO(8.692) 还原成真实电池电压。
  */
-#define BAT_VOLT_GPIO           GPIO_NUM_14     /* GPIO14 → ADC2_CH3 */
 #define BAT_VOLT_CHANNEL        ADC_CHANNEL_3
 
 /*
@@ -31,7 +31,6 @@
  *   原始读数经 bat_adc_get_current_a() 扣零点、除以 (SHUNT_RESISTOR × INA199_GAIN)
  *   还原成电机电流（安培）。
  */
-#define CUR_ADC_GPIO            GPIO_NUM_1      /* GPIO1 → ADC1_CH0 */
 #define CUR_ADC_CHANNEL         ADC_CHANNEL_0
 
 /*
@@ -48,7 +47,6 @@
 /* ---------- INA199 ---------- */
 #define INA199_GAIN             50.0f
 #define SHUNT_RESISTOR          0.01f
-#define INA199_REF_MODE         0       /* 0=REF接GND，只能测放电 */
 
 /* ---------- I2C / IP2366 ---------- */
 /*
@@ -59,9 +57,7 @@
  * 即通过0x75移位就能指定对应功能：从机地址，读写方向
  */
 #define IP2366_I2C_ADDR         0x75
-#define IP2366_INT_GPIO         GPIO_NUM_33  /* IP2366 INT 唤醒引脚，接 ESP32 GPIO33(Pin38) */
 #define IP2366_INT_ACTIVE_LEVEL 1            /* 手册：唤醒后 INT 拉高，允许 I2C 通信 */
-#define IP2366_EN_GPIO          GPIO_NUM_21  /* IP2366 EN 唤醒引脚(IP_KEY)，接 ESP32 GPIO21(Pin27) */
 #define IP2366_EN_PULSE_MS      300          /* EN 唤醒脉冲时长：>100ms(短按下限) 且 <<10s(复位线) */
 
 /*
@@ -73,7 +69,6 @@
 #define IP2366_NTC_BETA         3380.0f
 
 /* ---------- 其他 ---------- */
-#define FAN_NTC_GPIO            GPIO_NUM_8   /* FAN NTC → GPIO8 → ADC1_CH7 */
 
 /*
  * 系统负载电流 I_SYS 模型（见《2.5.1、电流走向和SOC电流积分分析》第 5 章）。
@@ -83,8 +78,7 @@
  * 【暂定】当前直接用常量 BAT_SYS_IDLE_MA = 10mA 代入，不再按屏亮/屏灭分档，
  * 由每天满充归 100% / 静置 OCV 校准把累积误差一次性归零兜底。
  * TODO：10mA 为暂定常量，待实测系统电流（屏关/屏亮/蜂鸣器各工况）后回填；
- *       若实测屏亮工况偏差明显，再启用 BAT_SYS_ACTIVE_MA 分档
- *       （经 bat_mgr_set_sys_current_ma() 由上层更新）。
+ *       若实测屏亮工况偏差明显，再启用 BAT_SYS_ACTIVE_MA 分档。
  *
  * 这是电池总电流的第三路，与 IBAT、电机电流一起进入库仑积分。
  */
@@ -152,4 +146,3 @@
 #define TEMP_DISCHG_MAX         60.0f
 
 #define OVER_CURRENT_MA         5000.0f
-#define CHG_DONE_CURRENT_MA     100.0f

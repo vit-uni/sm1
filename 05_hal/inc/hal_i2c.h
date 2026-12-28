@@ -6,6 +6,7 @@
 
 #include "driver/gpio.h"
 #include "esp_err.h"
+#include "board_pins.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,9 +26,8 @@ extern "C" {
  *     不是 0xEA。传 8 位地址会直接读不到设备（probe 返回 ESP_ERR_NOT_FOUND）。
  *
  * 【引脚定义】
- * 引脚为集中定义，硬件确认原理图后只改这两个宏，全工程无第二处：
- *   HAL_I2C_SCL_GPIO / HAL_I2C_SDA_GPIO
- * 注意：05_hal 不允许 include 04_bsp 的 bsp_bat_hw.h，避免 HAL 反向依赖 BSP。
+ * 引脚统一在 00_common/board_pins.h 定义：
+ *   BOARD_I2C_SCL_GPIO / BOARD_I2C_SDA_GPIO
  *
  * 【参数取值依据】
  *   - 速率：IP2366 手册建议 100k~200k，此处取 100kHz（标准模式，最稳）；
@@ -39,8 +39,6 @@ extern "C" {
  *   - glitch_ignore_cnt=7 用于滤除总线毛刺（约 7 个 APB 周期）。
  * ========================================================================== */
 #define HAL_I2C_PORT        0             /* 使用的 I2C 控制器编号（I2C_NUM_0） */
-#define HAL_I2C_SCL_GPIO    GPIO_NUM_5   /* SCL 引脚，GPIO5(Pin10) */
-#define HAL_I2C_SDA_GPIO    GPIO_NUM_6   /* SDA 引脚，GPIO6(Pin11) */
 #define HAL_I2C_CLK_HZ      100000        /* 总线速率 100kHz（IP2366 建议 100k~200k） */
 #define HAL_I2C_TIMEOUT_MS  100           /* 单次事务超时（ms），仅兜底总线异常 */
 
@@ -54,15 +52,6 @@ extern "C" {
  * @return ESP_OK 成功（或已经初始化过）；其他为 ESP-IDF I2C 错误码
  */
 esp_err_t hal_i2c_init(void);
-
-/**
- * @brief 释放 I2C 总线及其挂载的所有从机设备句柄
- *
- * 用于休眠/重启总线/切换引脚等场景。释放后再调用任意读写接口会自动重新 init。
- *
- * @return ESP_OK 成功（或本来就没初始化）；其他为 ESP-IDF I2C 错误码
- */
-esp_err_t hal_i2c_deinit(void);
 
 /**
  * @brief 探测指定地址上是否存在从设备（只发地址帧，不做任何读写）
@@ -90,20 +79,6 @@ esp_err_t hal_i2c_probe(uint8_t addr);
  * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 参数非法；其他为总线错误
  */
 esp_err_t hal_i2c_write(uint8_t addr, const uint8_t *data, size_t len);
-
-/**
- * @brief 从从机连续读数据（START → addr+R → data... → STOP）
- *
- * 注意：这是「纯读」，不会先写寄存器地址。
- * 需要「读某寄存器」时必须使用 hal_i2c_write_read()。
- *
- * @param addr 7 位从机地址（不含读写位）
- * @param data 接收缓冲区，不能为 NULL
- * @param len  字节数，必须 > 0
- *
- * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 参数非法；其他为总线错误
- */
-esp_err_t hal_i2c_read(uint8_t addr, uint8_t *data, size_t len);
 
 /**
  * @brief 先写后读（写寄存器地址 → Repeated START → 读数据），寄存器读取的标准方式

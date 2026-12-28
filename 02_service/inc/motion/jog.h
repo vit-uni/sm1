@@ -28,15 +28,6 @@ uint8_t jog_get_default_dist(void);
 uint8_t jog_get_default_cm(void);
 
 /**
- * @brief 单向点动固定距离（非阻塞，到位自动停）
- * @param forward true=前进 false=后退
- * @param dist_code 0/1/2/3 = 10/15/20/30 cm
- * @return 0=已启动，-1=档位非法
- * @note 调用前请自行停掉 TEST_AB / 预设模式 / EF 往返，避免抢 PWM
- */
-int jog_move_distance(bool forward, uint8_t dist_code);
-
-/**
  * @brief 持续往返点动：前进 dist → 停 300ms → 后退 dist → 停 300ms → 前进…
  * @param dist_code 0/1/2/3 = 10/15/20/30 cm
  * @return 0=已启动，-1=档位非法

@@ -1,9 +1,12 @@
 /**
  * @file bsp_motor_speed.c
- * @brief 电机转速脉冲采集实现（JYQD_V6.3E1 Signal -> GPIO43）
+ * @brief 电机转速脉冲采集实现（驱动板 Signal -> BOARD_MOTOR_SPEED_GPIO）
  */
 
 #include "bsp_motor_speed.h"
+#include "board_pins.h"
+
+#include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include <freertos/FreeRTOS.h>
@@ -24,7 +27,7 @@ static void IRAM_ATTR motor_speed_isr(void *arg)
 #endif
 
 #if MOTOR_SPEED_GPIO_TEST
-/* GPIO43 连接测试：输出方波，每 5s 翻转一次电平 */
+/* 连接测试：输出方波，每 5s 翻转一次电平 */
 static void motor_speed_gpio_test_task(void *arg)
 {
     (void)arg;
@@ -33,9 +36,9 @@ static void motor_speed_gpio_test_task(void *arg)
     while (1)
     {
         level = !level;
-        gpio_set_level(MOTOR_SPEED_GPIO, level);
+        gpio_set_level(BOARD_MOTOR_SPEED_GPIO, level);
         ESP_LOGI(TAG, "GPIO%d TEST level=%d (period %d ms)",
-                 (int)MOTOR_SPEED_GPIO, level, MOTOR_SPEED_TEST_PERIOD_MS);
+                 (int)BOARD_MOTOR_SPEED_GPIO, level, MOTOR_SPEED_TEST_PERIOD_MS);
         vTaskDelay(pdMS_TO_TICKS(MOTOR_SPEED_TEST_PERIOD_MS));
     }
 }
@@ -43,42 +46,41 @@ static void motor_speed_gpio_test_task(void *arg)
 
 void motor_speed_sensor_init(void)
 {
-    /* GPIO43 启动后默认是 UART0 TX：先复位为普通 GPIO，再配成输入 */
-    gpio_reset_pin(MOTOR_SPEED_GPIO);
+    /* GPIO43 启动后默认是 UART0 TX：先复位为普通 GPIO */
+    gpio_reset_pin(BOARD_MOTOR_SPEED_GPIO);
 
 #if MOTOR_SPEED_GPIO_TEST
-    /* ===== 连接测试模式：GPIO43 配成推挽输出，每 5s 翻转 ===== */
     gpio_config_t test_conf = {
-        .pin_bit_mask = (1ULL << MOTOR_SPEED_GPIO),
+        .pin_bit_mask = 1ULL << BOARD_MOTOR_SPEED_GPIO,
         .mode = GPIO_MODE_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&test_conf));
-    gpio_set_level(MOTOR_SPEED_GPIO, 0);
+    gpio_set_level(BOARD_MOTOR_SPEED_GPIO, 0);
 
     ESP_LOGI(TAG, "GPIO%d TEST MODE: output, toggle every %d ms",
-             (int)MOTOR_SPEED_GPIO, MOTOR_SPEED_TEST_PERIOD_MS);
+             (int)BOARD_MOTOR_SPEED_GPIO, MOTOR_SPEED_TEST_PERIOD_MS);
     xTaskCreate(motor_speed_gpio_test_task, "spd_gpio_test", 2048, NULL, 3, NULL);
     return;
 #else
     gpio_config_t io_conf = {
-        .pin_bit_mask = (1ULL << MOTOR_SPEED_GPIO),
+        .pin_bit_mask = 1ULL << BOARD_MOTOR_SPEED_GPIO,
         .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,   /* Signal 若为开漏/集电极开路，靠内部上拉 */
+        .pull_up_en = GPIO_PULLUP_ENABLE, /* Signal 若为开漏/集电极开路，靠内部上拉 */
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = MOTOR_SPEED_INTR_TYPE,
     };
     ESP_ERROR_CHECK(gpio_config(&io_conf));
 
-    /* sensor_init() 已用 ESP_INTR_FLAG_IRAM 装过 ISR 服务（device_init 中先于本函数调用），
-     * 直接挂中断即可；若单独调用（服务未装）则返回 INVALID_STATE，再补装一次 */
-    esp_err_t err = gpio_isr_handler_add(MOTOR_SPEED_GPIO, motor_speed_isr, NULL);
+    /* sensor_init() 已用 ESP_INTR_FLAG_IRAM 装过 ISR 服务，直接挂中断即可；
+     * 若单独调用（服务未装）则返回 INVALID_STATE，再补装一次 */
+    esp_err_t err = gpio_isr_handler_add(BOARD_MOTOR_SPEED_GPIO, motor_speed_isr, NULL);
     if (err == ESP_ERR_INVALID_STATE)
     {
         gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
-        err = gpio_isr_handler_add(MOTOR_SPEED_GPIO, motor_speed_isr, NULL);
+        err = gpio_isr_handler_add(BOARD_MOTOR_SPEED_GPIO, motor_speed_isr, NULL);
     }
     if (err != ESP_OK)
         ESP_LOGE(TAG, "isr handler add failed: %d", err);
@@ -86,8 +88,8 @@ void motor_speed_sensor_init(void)
     s_pulse_total = 0;
 
     ESP_LOGI(TAG, "motor speed sensor init: GPIO%d, %d pulse/rev, level=%d",
-             (int)MOTOR_SPEED_GPIO, MOTOR_SPEED_PULSES_PER_REV,
-             gpio_get_level(MOTOR_SPEED_GPIO));
+             (int)BOARD_MOTOR_SPEED_GPIO, MOTOR_SPEED_PULSES_PER_REV,
+             gpio_get_level(BOARD_MOTOR_SPEED_GPIO));
 #endif
 }
 
@@ -107,7 +109,7 @@ float motor_speed_pulses_to_rpm(uint32_t pulses, uint32_t elapsed_ms)
 {
     if (elapsed_ms == 0)
         return 0.0f;
-    /* RPM = pulses × 60000 / (elapsed_ms × 每转脉冲数)，用浮点除法保留小数 */
+    /* RPM = pulses × 60000 / (elapsed_ms × 每转脉冲数)，浮点除法保留小数 */
     return ((float)pulses * 60000.0f) /
            ((float)elapsed_ms * (float)MOTOR_SPEED_PULSES_PER_REV);
 }

@@ -87,30 +87,6 @@ bool test_ab_is_running(void);
 void test_ab_clear_config(void);
 
 /**
- * @brief 获取当前状态
- */
-test_ab_state_t test_ab_get_state(void);
-
-/**
- * @brief 获取当前状态名称
- */
-const char *test_ab_get_state_name(void);
-
-/**
- * @brief 获取循环次数
- */
-uint32_t test_ab_get_loop_count(void);
-
-/**
- * @brief 获取当前配置的速度
- */
-uint16_t test_ab_get_speed(void);
-
-/**
- * @brief AB 测试主任务（在 app_main 中创建）
- */
-void test_ab_task(void *arg);
-/**
  * @brief 设置 TEST_AB 运行速度（运行中调速）
  * @param speed 目标速度
  */
@@ -129,9 +105,6 @@ int test_hall_travel_start(uint32_t pulses, bool forward);
 
 /** @brief 立即停止霍尔行程测试 */
 void test_hall_travel_stop(void);
-
-/** @brief 是否正在跑霍尔行程测试 */
-bool test_hall_travel_is_running(void);
 
 /*==============================================================================
  * 霍尔往返循环测试（新增，独立于 TEST_AB 与 HALL_TRAVEL）

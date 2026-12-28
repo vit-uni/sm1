@@ -1,8 +1,6 @@
 /**
- * @file gap_svc.h
- * @brief BLE GAP服务头文件
- * @author ESP32 Team
- * @date 2024-2025
+ * @file middleware_gap.h
+ * @brief BLE GAP 服务头文件
  */
 
 #ifndef MIDDLEWARE_GAP_H

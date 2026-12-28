@@ -122,8 +122,8 @@ esp_err_t hal_i2c_init(void)
 
     i2c_master_bus_config_t bus_cfg = {
         .i2c_port = HAL_I2C_PORT,             /* 控制器编号：0 = I2C_NUM_0（S3 有 I2C0/I2C1 两组） */
-        .sda_io_num = HAL_I2C_SDA_GPIO,       /* 数据线：GPIO6，宏定义在 hal_i2c.h，改板只改那一处 */
-        .scl_io_num = HAL_I2C_SCL_GPIO,       /* 时钟线：GPIO5，同上 */
+        .sda_io_num = BOARD_I2C_SDA_GPIO,     /* 数据线：引脚定义见 board_pins.h */
+        .scl_io_num = BOARD_I2C_SCL_GPIO,     /* 时钟线：同上 */
         .clk_source = I2C_CLK_SRC_DEFAULT,    /* 时钟源：APB（默认），100kHz 定时精度由它保证 */
         .glitch_ignore_cnt = 7,               /* 毛刺过滤：窄于 7 个 APB 周期的脉冲视为干扰丢弃 */
         .intr_priority = 0,                   /* 中断优先级：0 = 交给驱动自动选（1~3） */
@@ -141,34 +141,9 @@ esp_err_t hal_i2c_init(void)
     s_dev_count = 0;
     memset(s_devs, 0, sizeof(s_devs));
     ESP_LOGI(TAG, "I2C%d ready: SCL=GPIO%d SDA=GPIO%d %luHz",
-             (int)HAL_I2C_PORT, (int)HAL_I2C_SCL_GPIO, (int)HAL_I2C_SDA_GPIO,
+             (int)HAL_I2C_PORT, (int)BOARD_I2C_SCL_GPIO, (int)BOARD_I2C_SDA_GPIO,
              (unsigned long)HAL_I2C_CLK_HZ);
     return ESP_OK;
-}
-
-/**
- * @brief 释放总线与全部从机句柄
- *
- * 顺序：先逐个 rm_device（否则 i2c_del_master_bus 会因仍有设备挂载而报错），
- *       再删总线，最后清缓存表。
- */
-esp_err_t hal_i2c_deinit(void)
-{
-    if (s_bus == NULL) {
-        return ESP_OK;
-    }
-
-    for (size_t i = 0; i < s_dev_count; i++) {
-        if (s_devs[i].handle != NULL) {
-            i2c_master_bus_rm_device(s_devs[i].handle);
-        }
-    }
-    s_dev_count = 0;
-    memset(s_devs, 0, sizeof(s_devs));
-
-    esp_err_t ret = i2c_del_master_bus(s_bus);
-    s_bus = NULL;
-    return ret;
 }
 
 /**
@@ -209,27 +184,7 @@ esp_err_t hal_i2c_write(uint8_t addr, const uint8_t *data, size_t len)
 }
 
 /**
- * @brief 连续读（START → addr+R → data → STOP），不先写寄存器地址
- *
- * 读寄存器请用 hal_i2c_write_read()，否则从机不知道要读哪个地址。
- */
-esp_err_t hal_i2c_read(uint8_t addr, uint8_t *data, size_t len)
-{
-    if (data == NULL || len == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    i2c_master_dev_handle_t dev = NULL;
-    esp_err_t ret = hal_i2c_get_device(addr, &dev);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-
-    return i2c_master_receive(dev, data, len, HAL_I2C_TIMEOUT_MS);
-}
-
-/**
- * @brief 先说后读（Repeated START），寄存器读取的标准实现
+ * @brief 先写后读（Repeated START），寄存器读取的标准实现
  *
  * 兼容性说明：
  *   部分老驱动库需要软件拆成「transmit + 延时 + receive」两步，

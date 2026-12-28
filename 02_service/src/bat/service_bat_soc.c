@@ -122,19 +122,6 @@ float voltage_to_soc_f(float vpack)
     return 100.0f;  /* 理论到不了（表尾已在上面外推分支返回），兜底 */
 }
 
-/**
- * @brief 电池组电压 → SOC（整数，四舍五入），对外上报用
- *
- * 等价于 lroundf(voltage_to_soc_f(vpack))。
- *
- * @param vpack 电池组电压（V）
- * @return 四舍五入后的整数 SOC（0~100）
- */
-int voltage_to_soc(float vpack)
-{
-    return (int)lroundf(voltage_to_soc_f(vpack));  /* 四舍五入成整数 */
-}
-
 /*==============================================================================
  * 库仑积分
  *============================================================================*/
@@ -214,30 +201,6 @@ void coulomb_update_ext(float dischg_ma, float chg_ma, bool charging)
     }
     if (s_soc < 0.0f) {
         s_soc = 0.0f;
-    }
-}
-
-/**
- * @brief 库仑积分兼容接口（单路电流输入）
- *
- * 供旧调用点使用：只有一路电流时，按 charging 方向把它解释成充电或放电电流，
- * 再转调 coulomb_update_ext()。
- *
- * @param current_ma 电流（mA）
- * @param charging   true=把 current_ma 当充电电流；false=当放电电流
- * @note 旧实现充电态传的是 INA199 的放电读数（恒为 0），净积分仍为 0，行为不变。
- */
-void coulomb_update(float current_ma, bool charging)
-{
-    /*
-     * 兼容旧接口：调用方只提供一路电流。
-     * 放电态把 current_ma 当放电电流；充电态当作充电电流（旧实现传的是
-     * INA199 的放电读数，充电时恒为 0，因此净积分仍为 0，行为不变）。
-     */
-    if (charging) {
-        coulomb_update_ext(0.0f, current_ma, true);   /* 单路电流当充电电流 */
-    } else {
-        coulomb_update_ext(current_ma, 0.0f, false);  /* 单路电流当放电电流 */
     }
 }
 

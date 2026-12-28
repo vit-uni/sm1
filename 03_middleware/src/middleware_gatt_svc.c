@@ -24,17 +24,11 @@
 #define TAG "GATT"
 
 /*==============================================================================
- * BLE 限流控制变量
+ * BLE 发送限流
  *============================================================================*/
-static uint32_t last_heartbeat_time = 0;
-static uint32_t last_progress_time = 0;
-static uint32_t last_send_time = 0;
-static int heartbeat_counter = 0;
+static uint32_t s_last_send_time = 0;
 
-#define HEARTBEAT_INTERVAL_MS 15000
-#define PROGRESS_INTERVAL_MS 10000
 #define MIN_SEND_INTERVAL_MS 500
-#define MAX_HEARTBEAT_COUNT 3
 
 /*==============================================================================
  * 协议定义
@@ -1440,68 +1434,11 @@ void send_motion_status(uint16_t conn_handle, const char *status)
         return;
 
     uint32_t now = esp_timer_get_time() / 1000;
-
-    if (now - last_send_time < MIN_SEND_INTERVAL_MS)
+    if (now - s_last_send_time < MIN_SEND_INTERVAL_MS)
         return;
 
-    if (strcmp(status, "Alive") == 0)
-    {
-        if (now - last_heartbeat_time < HEARTBEAT_INTERVAL_MS)
-            return;
-        last_heartbeat_time = now;
-    }
-
-    if (strncmp(status, "Loop:", 5) == 0 || strncmp(status, "Start", 5) == 0 || strncmp(status, "P:", 2) == 0)
-    {
-        if (now - last_progress_time < PROGRESS_INTERVAL_MS)
-            return;
-        last_progress_time = now;
-    }
-
-    last_send_time = now;
+    s_last_send_time = now;
     send_notification(conn_handle, (uint8_t *)status, strlen(status));
-}
-
-void gatt_set_connection(uint16_t conn_handle)
-{
-    current_conn_handle = conn_handle;
-    if (conn_handle != BLE_HS_CONN_HANDLE_NONE)
-    {
-        uint32_t now = esp_timer_get_time() / 1000;
-        last_heartbeat_time = now;
-        last_progress_time = now;
-        last_send_time = now;
-        heartbeat_counter = 0;
-        ESP_LOGI(TAG, "Connection set, handle=%d", conn_handle);
-    }
-    else
-    {
-        ESP_LOGI(TAG, "Connection cleared");
-    }
-}
-
-bool gatt_is_connected(void)
-{
-    if (current_conn_handle == BLE_HS_CONN_HANDLE_NONE)
-        return false;
-    struct ble_gap_conn_desc desc;
-    return (ble_gap_conn_find(current_conn_handle, &desc) == 0);
-}
-
-void send_smart_heartbeat(uint16_t conn_handle)
-{
-    heartbeat_counter++;
-    if (heartbeat_counter % MAX_HEARTBEAT_COUNT == 0)
-    {
-        send_motion_status(conn_handle, "Alive");
-    }
-}
-
-void send_progress_status(uint16_t conn_handle, int loop_count, int progress)
-{
-    char status[32];
-    snprintf(status, sizeof(status), "Loop:%d %d%%", loop_count, progress);
-    send_motion_status(conn_handle, status);
 }
 
 void gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
@@ -1509,8 +1446,6 @@ void gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
     (void)ctxt;
     (void)arg;
 }
-
-void gatt_svr_subscribe_cb(struct ble_gap_event *event) { (void)event; }
 
 int gatt_svc_init(void)
 {

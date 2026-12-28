@@ -60,11 +60,6 @@ bool bsp_fuel_gauge_is_present(void);
  */
 esp_err_t bsp_fuel_gauge_read_status(bsp_fuel_gauge_status_t *st);
 
-/**
- * @brief 读芯片单个寄存器（调试/诊断用）
- */
-esp_err_t bsp_fuel_gauge_read_register(uint8_t reg, uint8_t *value);
-
 #ifdef __cplusplus
 }
 #endif

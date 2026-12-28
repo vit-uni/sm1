@@ -474,27 +474,4 @@ esp_err_t bat_mgr_init(void)
 }
 
 /* —— 对外状态读取接口 —— */
-bat_state_t bat_mgr_get_state(void)   { return s_state; }              /* 当前状态机状态 */
-int         bat_mgr_get_soc(void)     { return (int)bat_soc_get(); }   /* 当前 SOC（整数%） */
-float       bat_mgr_get_voltage(void) { return s_voltage; }            /* 电池电压（V） */
-/* 电池总放电电流（电机 + 系统 + OTG），正=放电 */
-float       bat_mgr_get_current(void) { return s_dischg_current_ma; }
-/* 电机支路电流（INA199），三路放电电流之一 */
-float       bat_mgr_get_motor_current(void) { return s_motor_current_ma; }
-
-/**
- * @brief 设置系统负载电流 I_SYS（模型估算值）
- *
- * 系统负载（MCU + 屏 + 蜂鸣器）无硬件采样。
- * 【暂定】当前用常量 BAT_SYS_IDLE_MA(10mA) 代入、不分档，由每天 OCV 校准兜底，
- * 本接口暂未被调用；若后续实测需按档更新（屏亮切 BAT_SYS_ACTIVE_MA=50mA），
- * 再由 UI / 背光 / 蜂鸣器模块在档位变化处调用。负值会被忽略。
- *
- * @param ma 系统负载电流（mA）
- */
-void bat_mgr_set_sys_current_ma(float ma)
-{
-    if (ma >= 0.0f) {
-        s_sys_current_ma = ma;   /* 只接受非负值，负值忽略 */
-    }
-}
+bat_state_t bat_mgr_get_state(void) { return s_state; } /* 当前状态机状态 */

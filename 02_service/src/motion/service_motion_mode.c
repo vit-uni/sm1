@@ -1108,14 +1108,6 @@ bool motion_mode_is_active(void) { return is_running; }
 
 const char *motion_mode_get_current_name(void) { return current_mode ? current_mode->name : "None"; }
 
-uint8_t motion_mode_get_count(void)
-{
-    uint8_t count = 0;
-    while (all_modes[count] != NULL)
-        count++;
-    return count;
-}
-
 const char *motion_mode_get_name(uint16_t mode_id)
 {
     const motion_mode_t *mode = motion_mode_get(mode_id);

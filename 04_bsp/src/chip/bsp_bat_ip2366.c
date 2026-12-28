@@ -286,7 +286,7 @@ esp_err_t ip2366_configure_charge_voltage(void)
 static esp_err_t ip2366_en_init(void)
 {
     gpio_config_t cfg = {
-        .pin_bit_mask = (1ULL << IP2366_EN_GPIO),  /* 只配置 EN(GPIO21) 这一根脚 */
+        .pin_bit_mask = (1ULL << BOARD_IP2366_EN_GPIO),  /* 只配置 EN(GPIO21) 这一根脚 */
         .mode         = GPIO_MODE_OUTPUT,          /* 输出：MCU 主动拉高/拉低 EN */
         .pull_up_en   = GPIO_PULLUP_DISABLE,       /* 外部有 10K 下拉，无需内部上下拉 */
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -295,7 +295,7 @@ static esp_err_t ip2366_en_init(void)
 
     esp_err_t ret = gpio_config(&cfg);
     if (ret == ESP_OK) {
-        gpio_set_level(IP2366_EN_GPIO, 0);   /* 默认拉低：允许 IP2366 进入低功耗 */
+        gpio_set_level(BOARD_IP2366_EN_GPIO, 0);   /* 默认拉低：允许 IP2366 进入低功耗 */
     }
     return ret;
 }
@@ -311,9 +311,9 @@ static esp_err_t ip2366_en_init(void)
  */
 static void ip2366_wake_pulse(void)
 {
-    gpio_set_level(IP2366_EN_GPIO, 1);                       /* 拉高 EN */
+    gpio_set_level(BOARD_IP2366_EN_GPIO, 1);                       /* 拉高 EN */
     esp_rom_delay_us((uint32_t)IP2366_EN_PULSE_MS * 1000U);  /* 保持 300ms */
-    gpio_set_level(IP2366_EN_GPIO, 0);                       /* 拉低，避免长按触发复位 */
+    gpio_set_level(BOARD_IP2366_EN_GPIO, 0);                       /* 拉低，避免长按触发复位 */
 }
 
 /**
@@ -332,7 +332,7 @@ static void ip2366_wake_pulse(void)
 esp_err_t ip2366_int_init(void)
 {
     gpio_config_t cfg = {
-        .pin_bit_mask = (1ULL << IP2366_INT_GPIO),  /* 位掩码：只置位 IP2366_INT_GPIO(GPIO33)，即只配置这一根脚 */
+        .pin_bit_mask = (1ULL << BOARD_IP2366_INT_GPIO),  /* 位掩码：只置位 BOARD_IP2366_INT_GPIO(GPIO33)，即只配置这一根脚 */
         .mode         = GPIO_MODE_INPUT,            /* 输入模式：MCU 只读电平，不驱动该引脚 */
         .pull_up_en   = GPIO_PULLUP_DISABLE,        /* 关闭内部上拉：电平由 IP2366 的 INT 输出决定 */
         .pull_down_en = GPIO_PULLDOWN_DISABLE,      /* 关闭内部下拉：同上，避免拉偏外部电平 */
@@ -343,19 +343,19 @@ esp_err_t ip2366_int_init(void)
     if (ret != ESP_OK) {
         s_int_inited = false;   /* 配置失败：保持未初始化，read_reg8() 会跳过 INT 窗口检查 */
         ESP_LOGE(TAG, "INT GPIO%d init failed: %s",
-                 (int)IP2366_INT_GPIO, esp_err_to_name(ret));
+                 (int)BOARD_IP2366_INT_GPIO, esp_err_to_name(ret));
         return ret;
     }
 
     s_int_inited = true;        /* 置位后 ip2366_read_reg8() 每次事务前才开始判断 INT 电平 */
     ESP_LOGI(TAG, "INT GPIO%d initialized, level=%d",
-             (int)IP2366_INT_GPIO, gpio_get_level(IP2366_INT_GPIO));
+             (int)BOARD_IP2366_INT_GPIO, gpio_get_level(BOARD_IP2366_INT_GPIO));
     return ESP_OK;
 }
 
 bool ip2366_int_ready(void)
 {
-    return gpio_get_level(IP2366_INT_GPIO) == IP2366_INT_ACTIVE_LEVEL;
+    return gpio_get_level(BOARD_IP2366_INT_GPIO) == IP2366_INT_ACTIVE_LEVEL;
 }
 
 esp_err_t ip2366_init(void)
@@ -366,8 +366,8 @@ esp_err_t ip2366_init(void)
      *      直接返回 ESP_OK，不会重配 GPIO/时钟，也不会重复打印 "I2C0 ready" 日志；
      *   2) 本函数有两个调用者：device_init()（开机路径，前面已调 hal_init()）和
      *      bat_mgr_init()（02_service 侧独立入口，接入后不保证调用时总线仍然存在）；
-     *   3) 当 s_bus == NULL 时（首次建总线失败、或将来被 hal_i2c_deinit() 释放过），
-     *      这一句负责补建总线，否则 hal_i2c_probe() 必然因无总线而失败。
+     *   3) 当 s_bus == NULL 时（首次建总线失败），这一句负责补建总线，
+     *      否则 hal_i2c_probe() 必然因无总线而失败。
      * 若将来确定只保留 device_init() 一条调用路径，可删除此调用，并把
      * 「必须先 hal_i2c_init()」的前置条件写进 bsp_bat_ip2366.h 的接口注释。
      */
@@ -386,7 +386,7 @@ esp_err_t ip2366_init(void)
     ret = ip2366_en_init();
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "EN GPIO%d init failed: %s, skip wake pulse",
-                 (int)IP2366_EN_GPIO, esp_err_to_name(ret));
+                 (int)BOARD_IP2366_EN_GPIO, esp_err_to_name(ret));
     } else {
         ip2366_wake_pulse();
         ESP_LOGI(TAG, "EN wake pulse sent (%d ms)", (int)IP2366_EN_PULSE_MS);
@@ -400,14 +400,14 @@ esp_err_t ip2366_init(void)
     ret = ip2366_int_init();
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "INT GPIO%d init failed: %s, probe anyway",
-                 (int)IP2366_INT_GPIO, esp_err_to_name(ret));
+                 (int)BOARD_IP2366_INT_GPIO, esp_err_to_name(ret));
     } else {
         ret = ip2366_wait_int_ready(IP2366_INT_READY_TIMEOUT_MS);
         if (ret != ESP_OK) {
             ESP_LOGW(TAG, "INT not ready in %d ms (level=%d), probe anyway",
-                     IP2366_INT_READY_TIMEOUT_MS, gpio_get_level(IP2366_INT_GPIO));
+                     IP2366_INT_READY_TIMEOUT_MS, gpio_get_level(BOARD_IP2366_INT_GPIO));
         } else {
-            ESP_LOGI(TAG, "INT ready, level=%d", gpio_get_level(IP2366_INT_GPIO));
+            ESP_LOGI(TAG, "INT ready, level=%d", gpio_get_level(BOARD_IP2366_INT_GPIO));
         }
     }
 

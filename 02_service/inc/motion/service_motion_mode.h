@@ -85,7 +85,6 @@ extern "C"
     void motion_mode_stop(void);
     bool motion_mode_is_active(void);
     const char *motion_mode_get_current_name(void);
-    uint8_t motion_mode_get_count(void);
     const char *motion_mode_get_name(uint16_t mode_id);
 
     bool motion_mode_set_running_speed(uint16_t speed);
