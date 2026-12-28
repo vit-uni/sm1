@@ -133,6 +133,64 @@ bool axis_ef_is_f_taught(uint8_t idx);
 /** @brief bit0=E已示教 bit1=F已示教 bit2=该行程正在往返 */
 uint8_t axis_ef_get_flags(uint8_t idx);
 
+/*==============================================================================
+ * 记忆区间（Memory Zone）
+ *
+ * 与 E/F 用户行程共用同一份位置积分、NVS、保护检测和 20ms 任务，
+ * 只是区间起止点与速度档位单独存 NVS（命名空间 "memzone"，key "cfg"）。
+ * 点动由现有点动功能负责，本模块只负责：标记起终点 → 确认保存 → 自动往复。
+ * 启动/停止复用 0x0201 START / 0x0202 STOP。
+ *============================================================================*/
+typedef enum {
+    AXIS_EF_ZONE_IDLE = 0,    /* 空闲：无往复运行（区间保留） */
+    AXIS_EF_ZONE_SETTING,     /* 设定中：已标记起点/终点，等待确认保存 */
+    AXIS_EF_ZONE_RUNNING,     /* 自动往复运行中 */
+} axis_ef_zone_state_t;
+
+/* 记忆区间错误码（协议原样回传） */
+#define AXIS_EF_ZONE_OK             0 /* 成功 */
+#define AXIS_EF_ZONE_ERR_PARAM      1 /* 参数非法（档位等） */
+#define AXIS_EF_ZONE_ERR_STATE      2 /* 当前状态不允许 */
+#define AXIS_EF_ZONE_ERR_TOO_SHORT  3 /* 区间过短（起终点间距不足） */
+#define AXIS_EF_ZONE_ERR_NOT_MARKED 4 /* 起点/终点未标记 */
+#define AXIS_EF_ZONE_ERR_NO_ZONE    5 /* 尚未保存区间 */
+#define AXIS_EF_ZONE_ERR_PROTECT    6 /* 电池/过流保护中，禁止动作 */
+
+/* 起点/终点最小有效间距（虚拟位置单位，约 0.22s @ 900） */
+#define AXIS_EF_ZONE_MIN_TRAVEL 2000
+
+/** @brief 标记起点（取当前位置；标记前先停掉当前运动） */
+int axis_ef_zone_mark_start(void);
+
+/** @brief 标记终点（取当前位置；与标记起点是两条独立指令） */
+int axis_ef_zone_mark_end(void);
+
+/**
+ * @brief 确认保存区间并立即切换自动往复（覆盖旧区间）
+ * @return AXIS_EF_ZONE_OK / ERR_NOT_MARKED / ERR_TOO_SHORT / ERR_PROTECT
+ * @note 区间过短不保存、不改旧区间；成功后停掉其它运动模块并开始往复
+ */
+int axis_ef_zone_confirm(void);
+
+/** @brief 丢弃本次标记（不保存），保留原已保存区间；随时可调 */
+int axis_ef_zone_cancel(void);
+
+/** @brief 启动已保存区间自动往复（从当前位置先走向较近边界） */
+int axis_ef_zone_start(void);
+
+/** @brief 停止往复（区间保留，可再次 axis_ef_zone_start()） */
+void axis_ef_zone_stop(void);
+
+/** @brief 清除已保存区间（同时停止往复并清空待保存标记） */
+int axis_ef_zone_clear(void);
+
+/** @brief 设置速度档位 0=低 1=中 2=高（随区间持久化，往复中立即生效） */
+int axis_ef_zone_set_speed_level(uint8_t level);
+
+bool axis_ef_zone_is_setting(void);
+bool axis_ef_zone_is_running(void);
+bool axis_ef_zone_has_zone(void);
+
 #ifdef __cplusplus
 }
 #endif

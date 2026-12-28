@@ -15,6 +15,8 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #undef TAG
 #define TAG "SENSOR"
@@ -164,6 +166,53 @@ static void rpm_timer_callback(void *arg)
 }
 
 /*==============================================================================
+ * 霍尔触发打印任务（轮询 hall_count 变化）
+ *============================================================================*/
+static void hall_monitor_task(void *arg)
+{
+    (void)arg;
+    uint8_t last_bits = sensor_read_state();
+
+    while (1)
+    {
+        vTaskDelay(pdMS_TO_TICKS(10));
+
+        int32_t count = hall_count;
+        uint8_t bits = sensor_read_state();
+        uint8_t diff = bits ^ last_bits;
+
+        if (diff != 0)
+        {
+            const char *dir_s = (direction == HALL_DIR_FORWARD) ? "FWD"
+                                : (direction == HALL_DIR_REVERSE) ? "REV" : "?";
+            /* 哪一路变化就单独打印哪一路 */
+            if (diff & 0x01)
+            {
+                ESP_LOGI(TAG, "HALL_A %s (A=%d B=%d C=%d) count=%ld dir=%s",
+                         (bits & 0x01) ? "HIGH" : "LOW",
+                         (bits & 0x01) ? 1 : 0, (bits & 0x02) ? 1 : 0, (bits & 0x04) ? 1 : 0,
+                         (long)count, dir_s);
+            }
+            if (diff & 0x02)
+            {
+                ESP_LOGI(TAG, "HALL_B %s (A=%d B=%d C=%d) count=%ld dir=%s",
+                         (bits & 0x02) ? "HIGH" : "LOW",
+                         (bits & 0x01) ? 1 : 0, (bits & 0x02) ? 1 : 0, (bits & 0x04) ? 1 : 0,
+                         (long)count, dir_s);
+            }
+            if (diff & 0x04)
+            {
+                ESP_LOGI(TAG, "HALL_C %s (A=%d B=%d C=%d) count=%ld dir=%s",
+                         (bits & 0x04) ? "HIGH" : "LOW",
+                         (bits & 0x01) ? 1 : 0, (bits & 0x02) ? 1 : 0, (bits & 0x04) ? 1 : 0,
+                         (long)count, dir_s);
+            }
+            last_bits = bits;
+        }
+    }
+}
+
+/*==============================================================================
  * 公共函数实现
  *============================================================================*/
 
@@ -190,6 +239,9 @@ void sensor_init(void)
     ESP_LOGI(TAG, "Hall sensor initialized, state=%d", last_state);
 
     sensor_start_rpm_timer();
+
+    /* 霍尔触发打印任务：ISR 内不打印，由任务轮询 hall_count 变化输出 */
+    xTaskCreate(hall_monitor_task, "hall_mon", 3072, NULL, 3, NULL);
 }
 
 uint8_t sensor_get_hall_state(void)

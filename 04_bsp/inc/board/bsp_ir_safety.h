@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 /* ===== 红外传感器 GPIO 定义 ===== */
-#define IR_SAFETY_GPIO GPIO_NUM_3
+#define IR_SAFETY_GPIO GPIO_NUM_34
 
 /* ===== 红外策略开关（当前需求：只报警、不停电机） =====
  * IR_TEST_MODE    ：1 = 绝不停机；0 = 触发时调用已注册的停机回调

@@ -25,11 +25,13 @@
 #define MOTOR_SPEED_PIN GPIO_NUM_38
 
 /* 电机电源使能：B_EN -> R2 -> Q1(NPN) -> Q2(PMOS 高边开关)，高电平使能
- * 注意：GPIO36 属于 ESP32-S3 的 SPI0/PSRAM 保留脚组(35~37)，
- *       若模组为 Octal PSRAM 则不可用作 GPIO；本板方向脚也用 GPIO37，故实际可用。 */
-#define MOTOR_PWR_EN_PIN GPIO_NUM_36
-
-/* 驱动板供电常开：1 = GPIO36 上电即拉高并一直保持，
+ * 注意：GPIO37/38 属于 ESP32-S3 的 SPI0/PSRAM 保留脚组(35~37)，
+ *       若模组为 Octal PSRAM 则不可用作 GPIO；本板未启用 PSRAM，故实际可用。 */
+// 新 放电
+#define MOTOR_PWR_EN_PIN GPIO_NUM_18
+// 旧 放电·
+//#define MOTOR_PWR_EN_PIN GPIO_NUM_36
+/* 驱动板供电常开：1 = GPIO18 上电即拉高并一直保持，
  *                      不按键控制，关机流程也不会断电（插电池就有电）
  *                  0 = 由按键开机/关机流程控制 */
 #define MOTOR_PWR_ALWAYS_ON 0
@@ -152,7 +154,7 @@ void motor_power_enable(bool en)
     /* 常开：忽略关机流程的断电请求，保证驱动板一直有电 */
     if (!en)
     {
-        ESP_LOGI(TAG, "Motor power OFF ignored (GPIO36 常开)");
+        ESP_LOGI(TAG, "Motor power OFF ignored (GPIO18 常开)");
         return;
     }
 #endif

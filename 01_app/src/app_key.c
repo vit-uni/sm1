@@ -29,10 +29,14 @@
 #define C_RED_G 0
 #define C_RED_B 0
 
+#define C_BLUE_R 0     /* 蓝（上电初/待机指示） */
+#define C_BLUE_G 0
+#define C_BLUE_B 255
+
 /* ===== 时长 ===== */
 #define LONG_PRESS_MS 2000   /* 长按 2S */
-#define BOOT_HOLD_MS  4000   /* 开机：6 灯天蓝保持 4S */
-#define SHUTDOWN_MS   3000   /* 关机：6 灯红保持 3S */
+#define BOOT_HOLD_MS  2000   /* 开机：6 灯全亮保持 2S，之后前 3 灯常亮 */
+#define SHUTDOWN_MS   2000   /* 关机：6 灯红保持 2S，之后驱动板下电 */
 
 /* 红外报警开关（IR_ALARM_ENABLE / IR_TEST_MODE）统一定义在 bsp_ir_safety.h，
  * 避免两个文件各写一份导致"只打印"却仍被停机。 */
@@ -91,12 +95,27 @@ void app_key_task(void *param)
     bool ir_alarm = false;
 #endif
 
-    /* 上电即全灭，等待按键开机 */
-    ws2812_clear();
-    ESP_LOGI(TAG, "task started, state=OFF");
+    /* 上电成功指示：第一颗灯亮蓝色，等待按键开机 */
+    ws2812_set_all(0, 0, 0);
+    ws2812_set_pixel(0, C_BLUE_R, C_BLUE_G, C_BLUE_B);
+    ws2812_refresh();
+    ESP_LOGI(TAG, "task started, state=OFF (LED1 blue = power on)");
 
     while (1)
     {
+        /* 按键按下/松开边沿打印 */
+        static int s_last_key_level = 1;
+        int key_level = key_power_level();
+        if (s_last_key_level == 1 && key_level == 0)
+        {
+            ESP_LOGI(TAG, "KEY pressed (GPIO%d)", (int)KEY_POWER_GPIO);
+        }
+        else if (s_last_key_level == 0 && key_level == 1)
+        {
+            ESP_LOGI(TAG, "KEY released (GPIO%d)", (int)KEY_POWER_GPIO);
+        }
+        s_last_key_level = key_level;
+
 #if IR_ALARM_ENABLE || !IR_TEST_MODE
         /* ===== 红外触发处理 =====
          * 当前策略：只亮红灯提示，不停电机、不蜂鸣 */
@@ -135,25 +154,17 @@ void app_key_task(void *param)
         {
         case PWR_OFF:
         {
-            /* 诊断灯：蓝灯常亮 = BLE 广播已启动；全灭 = 广播没起来。
-             * 只在状态变化时刷新，避免每 20ms 阻塞 RMT。 */
+            /* 待机/上电初指示：第一颗灯常亮蓝色（广播是否启动都保持蓝色） */
             static int8_t s_last_adv = -1;
             int8_t adv = (ble_hs_synced() && ble_gap_adv_active()) ? 1 : 0;
 
             if (adv != s_last_adv)
             {
                 s_last_adv = adv;
-                if (adv)
-                {
-                    ws2812_set_all(0, 0, 0);
-                    ws2812_set_pixel(0, 0, 0, 255); /* 蓝 */
-                    ws2812_refresh();
-                }
-                else
-                {
-                    ws2812_clear();
-                }
-                ESP_LOGI(TAG, "DIAG adv_active=%d", adv);
+                ws2812_set_all(0, 0, 0);
+                ws2812_set_pixel(0, C_BLUE_R, C_BLUE_G, C_BLUE_B);
+                ws2812_refresh();
+                ESP_LOGI(TAG, "DIAG adv_active=%d (LED1 blue)", adv);
             }
 
             if (key_power_level() == 0 && key_hold(LONG_PRESS_MS))
@@ -166,19 +177,30 @@ void app_key_task(void *param)
         }
 
         case PWR_BOOTING:
+        {
+            uint32_t t0 = now_ms();
+
             motor_power_enable(true);                   /* 使能电机供电 */
-            ws2812_set_all(C_SKY_R, C_SKY_G, C_SKY_B); /* 6 灯天蓝 */
+            ws2812_set_all(C_SKY_R, C_SKY_G, C_SKY_B); /* 6 灯全亮（天蓝） */
             ws2812_refresh();
             beep_play_boot();                           /* 嘀嘀嘀嘀嘀嘀 */
-            vTaskDelay(pdMS_TO_TICKS(BOOT_HOLD_MS - 6 * 240));
-            led_show_on();                              /* 3 灯青绿 */
+
+            /* 6 灯全亮保持 2S（以实际耗时为准，蜂鸣器静音也不影响时序） */
+            while (now_ms() - t0 < BOOT_HOLD_MS)
+            {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+
+            led_show_on();                              /* 保持前 3 灯常亮（青绿） */
             ESP_LOGI(TAG, "boot done -> ON");
             state = PWR_ON;
             break;
+        }
 
         case PWR_ON:
         {
-            /* 长按 2S 关机；短按统计双击，双击 = 前进/后退各 10cm 往返点动 */
+            /* 长按 2S 关机；短按统计双击，双击 = 前进/后退各 10cm 往返点动
+             * 注：记忆区间功能由 BLE 指令（0x0512~0x0519）控制，与本地按键无关 */
             static uint32_t s_last_click_ms = 0;
             static uint8_t s_click_cnt = 0;
 
@@ -219,8 +241,11 @@ void app_key_task(void *param)
 
                     /* 先停掉所有会抢 PWM 的模块 */
                     test_ab_stop();
+                    test_hall_travel_stop();
+                    test_hall_cycle_stop();
                     motion_mode_stop();
                     axis_ef_stop();
+                    axis_ef_zone_stop();
                     motor_boost_stop();
 
                     jog_round_trip(jog_get_default_dist()); /* 上电默认 10cm，可被指令改 */
@@ -235,15 +260,22 @@ void app_key_task(void *param)
             /* 断电前先停所有运动，避免带载断电 */
             jog_stop();
             test_ab_stop();
+            test_hall_travel_stop();
+            test_hall_cycle_stop();
             motion_mode_stop();
             axis_ef_stop();
+            axis_ef_zone_stop();
             motor_boost_stop();
 
             ws2812_set_all(C_RED_R, C_RED_G, C_RED_B); /* 6 灯红 */
             ws2812_refresh();
             vTaskDelay(pdMS_TO_TICKS(SHUTDOWN_MS));
-            ws2812_clear();                            /* 全灭 */
             motor_power_enable(false);                 /* 断开电机供电 = 下电成功 */
+
+            /* 回到上电初状态：第一颗灯亮蓝色（其余熄灭） */
+            ws2812_set_all(0, 0, 0);
+            ws2812_set_pixel(0, C_BLUE_R, C_BLUE_G, C_BLUE_B);
+            ws2812_refresh();
 #if IR_ALARM_ENABLE || !IR_TEST_MODE
             ir_alarm = false;
 #endif

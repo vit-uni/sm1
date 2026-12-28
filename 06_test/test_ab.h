@@ -5,8 +5,8 @@
  * @date 2024-2025
  *
  * 功能说明：
- *   从原点前进 5 秒到达 A 点
- *   再从 A 点后退 5 秒回到原点
+ *   从原点前进 10 个霍尔脉冲到达 A 点
+ *   再从 A 点后退 10 个霍尔脉冲回到原点
  *   无限循环，直到收到 STOP 指令
  *
  * 使用流程：
@@ -32,9 +32,10 @@ extern "C" {
 /** 测试模式默认速度（PWM占空比） */
 #define TEST_AB_DEFAULT_SPEED SPEED_MID
 
-/** 单程运行时间（毫秒）：原点 → A，或 A → 原点
- *  纯时间控制，与霍尔计数无关：前进 4s、后退 4s，无限往复 */
-#define TEST_AB_MOVE_MS 4000
+/** 单程霍尔脉冲数：原点 → A 前进 10 个脉冲，A → 原点后退 10 个脉冲
+ *  由霍尔传感器计数控制，无限往复，直到 STOP */
+#define TEST_AB_FWD_PULSES 10
+#define TEST_AB_REV_PULSES 10
 
 /*==============================================================================
  * 状态枚举
@@ -131,6 +132,26 @@ void test_hall_travel_stop(void);
 
 /** @brief 是否正在跑霍尔行程测试 */
 bool test_hall_travel_is_running(void);
+
+/*==============================================================================
+ * 霍尔往返循环测试（新增，独立于 TEST_AB 与 HALL_TRAVEL）
+ *   前进 8 脉冲 → 停稳 → 后退 8 脉冲 → 停稳 → 循环，直到收到停止指令
+ *   脉冲来源：霍尔传感器 sensor_get_count()
+ *============================================================================*/
+#define HALL_CYCLE_FWD_PULSES 8
+#define HALL_CYCLE_REV_PULSES 8
+
+/**
+ * @brief 启动霍尔往返循环测试（非阻塞，循环运行直到 stop）
+ * @return 0=已启动，-1=已在运行/创建任务失败
+ */
+int test_hall_cycle_start(void);
+
+/** @brief 停止霍尔往返循环测试 */
+void test_hall_cycle_stop(void);
+
+/** @brief 是否正在跑霍尔往返循环测试 */
+bool test_hall_cycle_is_running(void);
 
 #ifdef __cplusplus
 }

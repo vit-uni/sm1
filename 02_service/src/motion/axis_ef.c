@@ -1,6 +1,8 @@
 /**
  * @file axis_ef.c
- * @brief 按摩轴「用户自设定行程」示教与往返（多条）实现
+ * @brief 按摩轴运动实现（同一份位置积分/任务）：
+ *        1) 「用户自设定行程」示教与往返（多条 E/F 行程）
+ *        2) 「记忆区间」Memory Zone（标记起终点 → 确认保存 → 自动往复）
  *
  * 位置模型：
  *      pos += PWM × Δt / POS_DIV      前进为正、后退为负
@@ -9,12 +11,21 @@
  * 存储：
  *   NVS 命名空间 "axisef"
  *     "pos"    i32    最近一次停转位置（重启后恢复基准）
- *     "routes" blob   全部行程数组（固定布局，便于整体读写）
+ *     "routes2" blob  全部 E/F 行程数组（固定布局，便于整体读写）
+ *   NVS 命名空间 "memzone"
+ *     "cfg"    blob   记忆区间 { magic, start_pos, end_pos, flags, speed_level }
  */
 
 #include "axis_ef.h"
 #include "bsp_motor.h"
 #include "bsp_ir_safety.h"
+#include "bsp_bat_adc.h"
+#include "bsp_bat_hw.h"
+#include "service_bat_mgr.h"
+#include "service_motion_mode.h"
+#include "service_motor_boost.h"
+#include "jog.h"
+#include "middleware_gatt_svc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -23,6 +34,7 @@
 #include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/semphr.h>
 
 #undef TAG
 #define TAG "AXIS_EF"
@@ -88,6 +100,10 @@ static TickType_t s_dwell_tick = 0;
 static TickType_t s_last_save_tick = 0;
 
 static bool s_inited = false;
+
+/* 记忆区间（实现在文件末尾；与 E/F 行程共用位置积分和任务） */
+static void mz_init(void);
+static void mz_task_tick(void);
 
 /*==============================================================================
  * 工具
@@ -291,6 +307,9 @@ static void axis_ef_task(void *arg)
     {
         pos_update();
 
+        /* 记忆区间：保护检测 + 往复状态机（与 E/F 行程互斥，同一拍调度） */
+        mz_task_tick();
+
         if (s_running)
         {
 #if !IR_TEST_MODE
@@ -325,6 +344,7 @@ void axis_ef_init(void)
         return;
 
     ef_nvs_load();
+    mz_init(); /* 记忆区间：建互斥锁并从 NVS 读回区间 */
     s_last_us = esp_timer_get_time();
     s_last_save_tick = xTaskGetTickCount();
     s_inited = true;
@@ -422,6 +442,9 @@ int axis_ef_start(uint8_t idx)
      * 所以先存下来，停完再还原。没设过就还是低速，即"默认低速起步"。 */
     uint16_t sp_ef_req = s_speed_ef;
     uint16_t sp_fe_req = s_speed_fe;
+
+    /* 若记忆区间正在往复：先停掉（区间保留），避免两边抢 PWM */
+    axis_ef_zone_stop();
 
     axis_ef_stop(); /* 清掉上一次的运行状态（并复位速度） */
 
@@ -569,4 +592,610 @@ uint8_t axis_ef_get_flags(uint8_t idx)
     if (s_running && s_active == idx)
         f |= EF_FLAG_RUNNING;
     return f;
+}
+
+/*==============================================================================
+ * 记忆区间（Memory Zone）
+ *
+ * 与 E/F 用户行程共用：位置积分 pos_get()/pos_update()、20ms 任务、
+ * 保护检测（电池电压/过流）、motor_control 驱动。
+ * 区间与速度档位存 NVS "memzone"/"cfg"；点动由现有点动功能负责。
+ *============================================================================*/
+#define MZ_NVS_NS             "memzone"
+#define MZ_NVS_KEY            "cfg"
+#define MZ_CFG_MAGIC          0x4D5A3031u /* "MZ01" */
+#define MZ_CFG_FLAG_VALID     (1u << 0)
+
+#define MZ_TICK_MS            20   /* 控制周期，与位置积分周期一致 */
+#define MZ_REVERSE_DWELL_MS   150  /* 到达边界的停顿，柔和换向 */
+#define MZ_PROTECT_TICKS      10   /* 运行中每 10 拍(200ms) 采样一次保护 */
+#define MZ_PROTECT_IDLE_TICKS 25   /* 空闲时 500ms 采样一次即可 */
+#define MZ_MIN_TRAVEL         AXIS_EF_ZONE_MIN_TRAVEL
+
+typedef struct
+{
+    uint32_t magic;
+    int32_t start_pos;
+    int32_t end_pos;
+    uint8_t flags;       /* bit0 = 有效区间 */
+    uint8_t speed_level; /* 0=低 1=中 2=高 */
+    uint8_t rsv[2];
+} mz_cfg_t;
+
+typedef enum
+{
+    MZ_PHASE_IDLE = 0,
+    MZ_PHASE_MOVE,  /* 向目标边界移动 */
+    MZ_PHASE_DWELL, /* 边界停顿后反向 */
+} mz_phase_t;
+
+static SemaphoreHandle_t s_mz_mtx = NULL;
+
+static mz_cfg_t s_mz_cfg; /* 持久化配置（已保存区间 + 速度档位） */
+static volatile bool s_mz_has_zone = false;
+
+static volatile axis_ef_zone_state_t s_mz_state = AXIS_EF_ZONE_IDLE;
+
+/* 设定中待保存的点 */
+static volatile bool s_mz_start_marked = false;
+static volatile bool s_mz_end_marked = false;
+static int32_t s_mz_pending_start = 0;
+static int32_t s_mz_pending_end = 0;
+
+/* 往复运行状态 */
+static mz_phase_t s_mz_phase = MZ_PHASE_IDLE;
+static bool s_mz_target_is_end = true;
+static TickType_t s_mz_dwell_tick = 0;
+static uint8_t s_mz_ramp_idx = 0;
+static const uint8_t s_mz_ramp_pct[] = {60, 85, 100}; /* 起步软加速 */
+
+static volatile bool s_mz_protect = false;
+static uint8_t s_mz_protect_div = 0;
+
+/* ---- 工具 ---- */
+static void mz_lock(void)
+{
+    if (s_mz_mtx)
+        xSemaphoreTake(s_mz_mtx, portMAX_DELAY);
+}
+
+static void mz_unlock(void)
+{
+    if (s_mz_mtx)
+        xSemaphoreGive(s_mz_mtx);
+}
+
+static uint16_t mz_level_to_pwm(uint8_t level)
+{
+    switch (level)
+    {
+    case 1:
+        return SPEED_MID;
+    case 2:
+        return SPEED_HIGH;
+    case 0:
+    default:
+        return SPEED_LOW;
+    }
+}
+
+/* 非阻塞停电机（不调用 motor_stop()，避免其中的 100ms 延时） */
+static void mz_motor_stop_locked(void)
+{
+    motor_control((motor_direction_t)motor_current_dir, 0);
+}
+
+static void mz_notify(const char *msg)
+{
+    if (current_conn_handle == BLE_HS_CONN_HANDLE_NONE)
+        return;
+    send_motion_status(current_conn_handle, msg);
+}
+
+/* ---- NVS ---- */
+static void mz_nvs_save_locked(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(MZ_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "zone nvs_open(rw) failed: %d", err);
+        return;
+    }
+    nvs_set_blob(h, MZ_NVS_KEY, &s_mz_cfg, sizeof(s_mz_cfg));
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void mz_nvs_load(void)
+{
+    memset(&s_mz_cfg, 0, sizeof(s_mz_cfg));
+    s_mz_cfg.magic = MZ_CFG_MAGIC;
+    s_mz_cfg.speed_level = 0;
+    s_mz_has_zone = false;
+
+    nvs_handle_t h;
+    if (nvs_open(MZ_NVS_NS, NVS_READONLY, &h) != ESP_OK)
+    {
+        ESP_LOGI(TAG, "zone: no saved memory zone, using defaults");
+        return;
+    }
+
+    mz_cfg_t tmp;
+    size_t len = sizeof(tmp);
+    if (nvs_get_blob(h, MZ_NVS_KEY, &tmp, &len) == ESP_OK &&
+        len == sizeof(tmp) && tmp.magic == MZ_CFG_MAGIC)
+    {
+        s_mz_cfg = tmp;
+        if (s_mz_cfg.speed_level > 2)
+            s_mz_cfg.speed_level = 0;
+        s_mz_has_zone = ((s_mz_cfg.flags & MZ_CFG_FLAG_VALID) != 0) &&
+                        (labs((long)(s_mz_cfg.end_pos - s_mz_cfg.start_pos)) >= MZ_MIN_TRAVEL);
+        if (s_mz_has_zone)
+        {
+            ESP_LOGI(TAG, "zone loaded: start=%ld end=%ld (len=%ld) speed_level=%u",
+                     (long)s_mz_cfg.start_pos, (long)s_mz_cfg.end_pos,
+                     (long)labs((long)(s_mz_cfg.end_pos - s_mz_cfg.start_pos)),
+                     s_mz_cfg.speed_level);
+        }
+        else
+        {
+            ESP_LOGW(TAG, "zone: saved zone invalid/too short, ignored");
+        }
+    }
+    nvs_close(h);
+}
+
+/* ---- 保护检测（电池电压 / 过流） ---- */
+static bool mz_bat_state_protect(bat_state_t st)
+{
+    switch (st)
+    {
+    case BAT_ST_PROTECT_OV:
+    case BAT_ST_PROTECT_UV:
+    case BAT_ST_PROTECT_OC:
+    case BAT_ST_PROTECT_TEMP:
+    case BAT_ST_FAULT_LATCH:
+    case BAT_ST_CRITICAL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* 直接 ADC 兜底（bat_mgr 任务未运行时也能保护）：
+ * 仅在检测到有效电池电压时才判欠压，避免 USB 供电调试时误报 */
+static bool mz_adc_protect(void)
+{
+    float v = bat_adc_get_voltage();
+    float i_a = bat_adc_get_current_a();
+
+    if (i_a * 1000.0f > OVER_CURRENT_MA)
+        return true;
+    if (v > 1.0f && (v < VBAT_UV_LIMIT || v > VBAT_OV_LIMIT))
+        return true;
+    return false;
+}
+
+static void mz_protect_update(void)
+{
+    bool p = mz_bat_state_protect(bat_mgr_get_state());
+    if (!p)
+        p = mz_adc_protect();
+    s_mz_protect = p;
+}
+
+/* ---- 往复运行 ---- */
+static void mz_begin_run_locked(void)
+{
+    int32_t p = pos_get();
+    bool go_end = labs((long)(p - s_mz_cfg.end_pos)) <= labs((long)(p - s_mz_cfg.start_pos));
+
+    s_mz_target_is_end = go_end;
+    s_mz_phase = MZ_PHASE_MOVE;
+    s_mz_ramp_idx = 0;
+
+    ESP_LOGI(TAG, "zone run: pos=%ld start=%ld end=%ld level=%u -> first %s",
+             (long)p, (long)s_mz_cfg.start_pos, (long)s_mz_cfg.end_pos,
+             s_mz_cfg.speed_level, go_end ? "END" : "START");
+}
+
+/* 停掉其它可能抢占 PWM 的模块（TEST_AB 属 06_test，由上层调用方先停） */
+static void mz_preempt_other_modules(void)
+{
+    if (motion_mode_is_active())
+        motion_mode_stop();
+    if (axis_ef_is_running())
+        axis_ef_stop();
+    jog_stop();
+    motor_boost_stop();
+}
+
+/* 记忆区间：保护检测 + 往复状态机，由 axis_ef_task 每 20ms 调用一次 */
+static void mz_task_tick(void)
+{
+    /* ---- 保护采样（运行中 200ms 一次，空闲 500ms 一次） ---- */
+    bool active = (s_mz_state == AXIS_EF_ZONE_RUNNING);
+    uint8_t div_limit = active ? MZ_PROTECT_TICKS : MZ_PROTECT_IDLE_TICKS;
+    if (++s_mz_protect_div >= div_limit)
+    {
+        s_mz_protect_div = 0;
+        mz_protect_update();
+
+        if (s_mz_protect)
+        {
+            bool stopped = false;
+            mz_lock();
+            if (s_mz_state == AXIS_EF_ZONE_RUNNING)
+            {
+                /* 保护优先于往复：立即停转并退出往复（区间保留） */
+                s_mz_state = AXIS_EF_ZONE_IDLE;
+                s_mz_phase = MZ_PHASE_IDLE;
+                mz_motor_stop_locked();
+                stopped = true;
+            }
+            mz_unlock();
+
+            if (stopped)
+            {
+                ESP_LOGW(TAG, "zone protection triggered, motion stopped (zone kept), pos=%ld",
+                         (long)pos_get());
+                mz_notify("MZ:Protect");
+            }
+            return;
+        }
+    }
+
+    /* ---- 往复状态机 ---- */
+    if (s_mz_state != AXIS_EF_ZONE_RUNNING)
+        return;
+
+    mz_lock();
+
+    if (s_mz_state == AXIS_EF_ZONE_RUNNING)
+    {
+        uint16_t sp = mz_level_to_pwm(s_mz_cfg.speed_level);
+        int32_t p = pos_get();
+        int32_t target = s_mz_target_is_end ? s_mz_cfg.end_pos : s_mz_cfg.start_pos;
+
+        if (s_mz_phase == MZ_PHASE_MOVE)
+        {
+            int32_t delta = target - p;
+            /* 容差取半个积分步长，停车点尽量贴近边界 */
+            int32_t tol = (int32_t)sp * MZ_TICK_MS / 100 / 2 + 4;
+
+            if (labs((long)delta) <= tol)
+            {
+                mz_motor_stop_locked();
+                s_mz_phase = MZ_PHASE_DWELL;
+                s_mz_dwell_tick = xTaskGetTickCount();
+                ESP_LOGI(TAG, "zone boundary %s reached: pos=%ld target=%ld",
+                         s_mz_target_is_end ? "END" : "START", (long)p, (long)target);
+            }
+            else
+            {
+                motor_direction_t dir = (delta > 0) ? MOTOR_FORWARD : MOTOR_BACKWARD;
+                uint16_t pwm = (uint16_t)((uint32_t)sp * s_mz_ramp_pct[s_mz_ramp_idx] / 100);
+                if (pwm < 1)
+                    pwm = 1;
+                motor_control(dir, pwm);
+                if (s_mz_ramp_idx < (sizeof(s_mz_ramp_pct) / sizeof(s_mz_ramp_pct[0]) - 1))
+                    s_mz_ramp_idx++;
+            }
+        }
+        else if (s_mz_phase == MZ_PHASE_DWELL)
+        {
+            if ((xTaskGetTickCount() - s_mz_dwell_tick) * portTICK_PERIOD_MS >= MZ_REVERSE_DWELL_MS)
+            {
+                s_mz_target_is_end = !s_mz_target_is_end;
+                s_mz_phase = MZ_PHASE_MOVE;
+                s_mz_ramp_idx = 0;
+                ESP_LOGI(TAG, "zone reverse -> %s", s_mz_target_is_end ? "END" : "START");
+            }
+        }
+    }
+
+    mz_unlock();
+}
+
+static void mz_init(void)
+{
+    s_mz_mtx = xSemaphoreCreateMutex();
+    if (s_mz_mtx == NULL)
+    {
+        ESP_LOGE(TAG, "zone mutex create failed");
+        return;
+    }
+
+    mz_nvs_load();
+
+    s_mz_state = AXIS_EF_ZONE_IDLE;
+    s_mz_phase = MZ_PHASE_IDLE;
+    s_mz_protect = false;
+}
+
+/* 进入设定状态并清空本次待保存点（调用前需已持锁） */
+static void mz_enter_setting_locked(void)
+{
+    s_mz_state = AXIS_EF_ZONE_SETTING;
+    s_mz_phase = MZ_PHASE_IDLE;
+    s_mz_start_marked = false;
+    s_mz_end_marked = false;
+    s_mz_pending_start = 0;
+    s_mz_pending_end = 0;
+}
+
+/* 标记起点/终点（is_end=false 起点 / true 终点）：未在设定状态时自动进入设定
+ * （并清空旧待保存点）。标记属高位指令：会先停掉当前正在驱动电机的运动
+ * （含点动/往复），等位置积分稳定后取当前位置。 */
+static int mz_mark(bool is_end)
+{
+    if (!s_inited || s_mz_mtx == NULL)
+        return AXIS_EF_ZONE_ERR_STATE;
+
+    /* 先停掉本模块的往复（若有） */
+    mz_lock();
+    bool owned = (s_mz_state == AXIS_EF_ZONE_RUNNING);
+    if (owned)
+    {
+        s_mz_state = AXIS_EF_ZONE_IDLE;
+        s_mz_phase = MZ_PHASE_IDLE;
+        mz_motor_stop_locked();
+    }
+    mz_unlock();
+
+    /* 再停掉其它模块（点动走 motor_boost/jog，一并停掉） */
+    mz_preempt_other_modules();
+    vTaskDelay(pdMS_TO_TICKS(30)); /* 等积分任务吃进最后一段位移 */
+
+    mz_lock();
+    if (s_mz_state != AXIS_EF_ZONE_SETTING)
+        mz_enter_setting_locked();
+
+    int32_t p = pos_get();
+    if (!is_end)
+    {
+        s_mz_pending_start = p;
+        s_mz_start_marked = true;
+    }
+    else
+    {
+        s_mz_pending_end = p;
+        s_mz_end_marked = true;
+    }
+    mz_unlock();
+
+    ESP_LOGI(TAG, "zone %s marked at pos=%ld", is_end ? "end" : "start", (long)p);
+    mz_notify(is_end ? "MZ:EndMarked" : "MZ:StartMarked");
+    return AXIS_EF_ZONE_OK;
+}
+
+int axis_ef_zone_mark_start(void)
+{
+    return mz_mark(false);
+}
+
+int axis_ef_zone_mark_end(void)
+{
+    return mz_mark(true);
+}
+
+int axis_ef_zone_confirm(void)
+{
+    if (!s_inited || s_mz_mtx == NULL)
+        return AXIS_EF_ZONE_ERR_STATE;
+
+    mz_protect_update();
+
+    /* 确认后会开始往复：先停掉其它可能抢占 PWM 的模块（含点动） */
+    mz_preempt_other_modules();
+
+    mz_lock();
+    if (s_mz_state != AXIS_EF_ZONE_SETTING)
+    {
+        /* 未标记过（没自动进入设定）：按"起终点未标记完"返回 */
+        mz_unlock();
+        ESP_LOGW(TAG, "zone confirm rejected: no marks (not in setting mode)");
+        mz_notify("MZ:NotMarked");
+        return AXIS_EF_ZONE_ERR_NOT_MARKED;
+    }
+    if (!s_mz_start_marked || !s_mz_end_marked)
+    {
+        mz_unlock();
+        ESP_LOGW(TAG, "zone confirm rejected: start/end not both marked");
+        mz_notify("MZ:NotMarked");
+        return AXIS_EF_ZONE_ERR_NOT_MARKED;
+    }
+
+    int32_t len = labs((long)(s_mz_pending_end - s_mz_pending_start));
+    if (len < MZ_MIN_TRAVEL)
+    {
+        mz_unlock();
+        ESP_LOGW(TAG, "zone confirm rejected: too short (%ld < %d) (区间过短)",
+                 (long)len, MZ_MIN_TRAVEL);
+        mz_notify("MZ:TooShort");
+        return AXIS_EF_ZONE_ERR_TOO_SHORT;
+    }
+
+    if (s_mz_protect)
+    {
+        mz_unlock();
+        ESP_LOGW(TAG, "zone confirm rejected: protection active");
+        mz_notify("MZ:Protect");
+        return AXIS_EF_ZONE_ERR_PROTECT;
+    }
+
+    /* 保存区间（覆盖旧区间），同时丢弃待保存标记 */
+    s_mz_cfg.magic = MZ_CFG_MAGIC;
+    s_mz_cfg.start_pos = s_mz_pending_start;
+    s_mz_cfg.end_pos = s_mz_pending_end;
+    s_mz_cfg.flags = MZ_CFG_FLAG_VALID;
+    s_mz_has_zone = true;
+    s_mz_start_marked = false;
+    s_mz_end_marked = false;
+    mz_nvs_save_locked();
+
+    /* 切换到自动往复模式 */
+    mz_motor_stop_locked();
+    s_mz_state = AXIS_EF_ZONE_RUNNING;
+    mz_begin_run_locked();
+    mz_unlock();
+
+    ESP_LOGI(TAG, "zone saved: start=%ld end=%ld len=%ld level=%u, auto reciprocate started",
+             (long)s_mz_cfg.start_pos, (long)s_mz_cfg.end_pos, (long)len, s_mz_cfg.speed_level);
+    mz_notify("MZ:Saved");
+    return AXIS_EF_ZONE_OK;
+}
+
+/* 丢弃本次标记（不保存），保留旧区间；随时可调 */
+int axis_ef_zone_cancel(void)
+{
+    if (!s_inited || s_mz_mtx == NULL)
+        return AXIS_EF_ZONE_ERR_STATE;
+
+    mz_lock();
+    bool owned = (s_mz_state == AXIS_EF_ZONE_RUNNING);
+    if (owned)
+        mz_motor_stop_locked();
+
+    s_mz_state = AXIS_EF_ZONE_IDLE;
+    s_mz_phase = MZ_PHASE_IDLE;
+    s_mz_start_marked = false;
+    s_mz_end_marked = false;
+    s_mz_pending_start = 0;
+    s_mz_pending_end = 0;
+    mz_unlock();
+
+    ESP_LOGI(TAG, "zone setting cancelled (unsaved), old zone %s",
+             s_mz_has_zone ? "kept" : "none");
+    mz_notify("MZ:Unsaved");
+    return AXIS_EF_ZONE_OK;
+}
+
+int axis_ef_zone_start(void)
+{
+    if (!s_inited || s_mz_mtx == NULL)
+        return AXIS_EF_ZONE_ERR_STATE;
+
+    mz_protect_update();
+
+    mz_lock();
+    if (!s_mz_has_zone)
+    {
+        mz_unlock();
+        ESP_LOGW(TAG, "zone start rejected: no saved zone");
+        return AXIS_EF_ZONE_ERR_NO_ZONE;
+    }
+    if (s_mz_protect)
+    {
+        mz_unlock();
+        ESP_LOGW(TAG, "zone start rejected: protection active");
+        mz_notify("MZ:Protect");
+        return AXIS_EF_ZONE_ERR_PROTECT;
+    }
+    mz_unlock();
+
+    mz_preempt_other_modules();
+
+    mz_lock();
+    if (!s_mz_has_zone)
+    {
+        mz_unlock();
+        return AXIS_EF_ZONE_ERR_NO_ZONE;
+    }
+    /* 未确认的待保存点直接丢弃，按已保存区间启动 */
+    s_mz_start_marked = false;
+    s_mz_end_marked = false;
+    s_mz_pending_start = 0;
+    s_mz_pending_end = 0;
+    s_mz_state = AXIS_EF_ZONE_RUNNING;
+    mz_begin_run_locked();
+    mz_unlock();
+
+    mz_notify("MZ:Run");
+    return AXIS_EF_ZONE_OK;
+}
+
+void axis_ef_zone_stop(void)
+{
+    if (!s_inited || s_mz_mtx == NULL)
+        return;
+
+    bool owned = false;
+
+    mz_lock();
+    if (s_mz_state == AXIS_EF_ZONE_RUNNING)
+    {
+        /* 只退出往复，区间保留 */
+        s_mz_state = AXIS_EF_ZONE_IDLE;
+        s_mz_phase = MZ_PHASE_IDLE;
+        owned = true;
+        mz_motor_stop_locked();
+    }
+    mz_unlock();
+
+    if (owned)
+    {
+        ESP_LOGI(TAG, "zone stopped, pos=%ld", (long)pos_get());
+        mz_notify("MZ:Stop");
+    }
+}
+
+int axis_ef_zone_clear(void)
+{
+    if (!s_inited || s_mz_mtx == NULL)
+        return AXIS_EF_ZONE_ERR_STATE;
+
+    mz_lock();
+    bool owned = (s_mz_state == AXIS_EF_ZONE_RUNNING);
+    if (owned)
+        mz_motor_stop_locked();
+
+    s_mz_state = AXIS_EF_ZONE_IDLE;
+    s_mz_phase = MZ_PHASE_IDLE;
+    s_mz_start_marked = false;
+    s_mz_end_marked = false;
+    s_mz_pending_start = 0;
+    s_mz_pending_end = 0;
+    s_mz_cfg.magic = MZ_CFG_MAGIC;
+    s_mz_cfg.start_pos = 0;
+    s_mz_cfg.end_pos = 0;
+    s_mz_cfg.flags = 0;
+    s_mz_has_zone = false;
+    mz_nvs_save_locked();
+    mz_unlock();
+
+    ESP_LOGI(TAG, "zone cleared");
+    return AXIS_EF_ZONE_OK;
+}
+
+int axis_ef_zone_set_speed_level(uint8_t level)
+{
+    if (!s_inited || s_mz_mtx == NULL)
+        return AXIS_EF_ZONE_ERR_STATE;
+    if (level > 2)
+        return AXIS_EF_ZONE_ERR_PARAM;
+
+    mz_lock();
+    s_mz_cfg.speed_level = level;
+    mz_nvs_save_locked();
+    mz_unlock();
+
+    ESP_LOGI(TAG, "zone speed level=%u -> pwm=%u", level, mz_level_to_pwm(level));
+    return AXIS_EF_ZONE_OK;
+}
+
+bool axis_ef_zone_is_setting(void)
+{
+    return s_mz_state == AXIS_EF_ZONE_SETTING;
+}
+
+bool axis_ef_zone_is_running(void)
+{
+    return s_mz_state == AXIS_EF_ZONE_RUNNING;
+}
+
+bool axis_ef_zone_has_zone(void)
+{
+    return s_mz_has_zone;
 }

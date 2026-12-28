@@ -9,6 +9,7 @@
 #include "bsp_fuel_gauge.h"
 #include "bsp_ir_safety.h"
 #include "bsp_sensor.h"
+#include "bsp_motor_speed.h"
 #include "esp_log.h"
 
 #undef TAG
@@ -28,6 +29,13 @@ void device_init(void)
     key_init();
     motor_init();
     ws2812_init();
+
+    /* 上电成功指示：第一颗灯亮蓝色（其余熄灭） */
+    ws2812_set_all(0, 0, 0);
+    ws2812_set_pixel(0, 0, 0, 255);
+    ws2812_refresh();
+    ESP_LOGI(TAG, "power on LED: WS2812[0] ON (blue)");
+
     bat_adc_init();
 
     /*
@@ -41,4 +49,7 @@ void device_init(void)
 
     ir_safety_init();
     sensor_init();
+
+    /* 电机转速脉冲输入：GPIO43（原 UART0 TX）重配为普通输入，放最后避免影响前面日志 */
+    motor_speed_sensor_init();
 }

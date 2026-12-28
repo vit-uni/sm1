@@ -44,6 +44,9 @@ void nimble_host_task(void *param)
 
 int ble_stack_init(void)
 {
+    /* NimBLE 的 INFO 日志（如 notify 收发）太吵：只保留 WARNING 及以上 */
+    esp_log_level_set("NimBLE", ESP_LOG_WARN);
+
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES ||
         ret == ESP_ERR_NVS_NEW_VERSION_FOUND)

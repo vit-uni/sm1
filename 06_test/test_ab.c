@@ -53,27 +53,44 @@ static TaskHandle_t test_task_handle = NULL;
  *============================================================================*/
 
 /**
- * @brief 等待指定时间（可被停止打断）
- * @param ms 等待毫秒数
- * @return true=等待完成, false=被停止打断
+ * @brief 等待霍尔脉冲数达到目标（可被停止/超时打断）
+ * @param target     目标脉冲数
+ * @param timeout_ms 超时时间（ms）
+ * @param out_actual 实际脉冲数（可传 NULL）
+ * @param out_ms     实际耗时（可传 NULL）
+ * @return true=达到目标, false=被停止/超时/障碍物打断（电机已停）
  */
-static bool test_ab_wait(uint32_t ms)
+static bool test_ab_wait_pulses(uint32_t target, uint32_t timeout_ms,
+                                uint32_t *out_actual, uint32_t *out_ms)
 {
-    uint32_t elapsed = 0;
-    const uint32_t step = 100; // 每 100ms 检查一次
+    int32_t start_count = sensor_get_count();
+    TickType_t t0 = xTaskGetTickCount();
+    uint32_t elapsed_ms = 0;
+    uint32_t last_speed_ms = 0;
+    int32_t moved = 0;
 
-    while (elapsed < ms)
+    while (1)
     {
         if (!is_running)
         {
+            motor_stop();
+            if (out_actual)
+                *out_actual = (uint32_t)((moved < 0) ? -moved : moved);
+            if (out_ms)
+                *out_ms = elapsed_ms;
             return false;
         }
 #if TEST_AB_IR_STOP_ENABLED
         if (ir_safety_is_obstacle())
         {
-            ESP_LOGW(TAG, "Obstacle detected, abort wait");
+            ESP_LOGW(TAG, "Obstacle detected, abort pulse move");
             is_running = false;
             current_state = TEST_AB_STOPPING;
+            motor_stop();
+            if (out_actual)
+                *out_actual = (uint32_t)((moved < 0) ? -moved : moved);
+            if (out_ms)
+                *out_ms = elapsed_ms;
             return false;
         }
 #endif
@@ -82,14 +99,41 @@ static bool test_ab_wait(uint32_t ms)
             esp_task_wdt_reset();
         }
 
-        /* 每 100ms 按 current_speed 刷新 PWM：
-         * 运行中调速立即生效，且不会被其它模块残留的 PWM 覆盖 */
-        motor_set_speed_direct(current_speed);
+        elapsed_ms = (uint32_t)(xTaskGetTickCount() - t0) * portTICK_PERIOD_MS;
 
-        vTaskDelay(pdMS_TO_TICKS(step));
-        elapsed += step;
+        /* 每 50ms 按 current_speed 刷新 PWM：运行中调速立即生效 */
+        if (elapsed_ms - last_speed_ms >= 50)
+        {
+            motor_set_speed_direct(current_speed);
+            last_speed_ms = elapsed_ms;
+        }
+
+        moved = sensor_get_count() - start_count;
+        if (moved < 0)
+            moved = -moved;
+
+        if ((uint32_t)moved >= target)
+        {
+            motor_stop();
+            if (out_actual)
+                *out_actual = (uint32_t)moved;
+            if (out_ms)
+                *out_ms = elapsed_ms;
+            return true;
+        }
+
+        if (elapsed_ms >= timeout_ms)
+        {
+            motor_stop();
+            if (out_actual)
+                *out_actual = (uint32_t)moved;
+            if (out_ms)
+                *out_ms = elapsed_ms;
+            return false;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
-    return true;
 }
 
 /**
@@ -138,7 +182,8 @@ bool test_ab_configure(uint16_t speed)
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "TEST_AB mode CONFIGURED");
     ESP_LOGI(TAG, "  Speed: %d", current_speed);
-    ESP_LOGI(TAG, "  Move time: %lu ms (forward & backward)", TEST_AB_MOVE_MS);
+    ESP_LOGI(TAG, "  Pulses: forward %d, backward %d (hall sensor)",
+             TEST_AB_FWD_PULSES, TEST_AB_REV_PULSES);
     ESP_LOGI(TAG, "  Path: Origin <-> A (infinite loop)");
     ESP_LOGI(TAG, "  Waiting for START command...");
     ESP_LOGI(TAG, "========================================");
@@ -319,10 +364,11 @@ void test_ab_task(void *arg)
         }
 
         ESP_LOGI(TAG, ">>> TEST_AB running <<<");
-        ESP_LOGI(TAG, "Path: Origin --forward %lums--> A --backward %lums--> Origin", TEST_AB_MOVE_MS, TEST_AB_MOVE_MS);
+        ESP_LOGI(TAG, "Path: Origin --forward %d pulses--> A --backward %d pulses--> Origin",
+                 TEST_AB_FWD_PULSES, TEST_AB_REV_PULSES);
 
         // ============================================================
-        // 无限循环：原点 → A → 原点
+        // 无限循环：原点 → A（前进 10 脉冲）→ 原点（后退 10 脉冲）
         // ============================================================
         while (is_running)
         {
@@ -330,36 +376,59 @@ void test_ab_task(void *arg)
             loop_count++;
             ESP_LOGI(TAG, "===== Loop %lu =====", loop_count);
 
-            // ---------- 原点 → A（前进 4s）----------
+            uint32_t actual = 0;
+            uint32_t ms = 0;
+
+            // ---------- 原点 → A（前进 10 脉冲）----------
             test_ab_set_state(TEST_AB_FORWARD);
-            ESP_LOGI(TAG, "[Loop %lu] FORWARD: Origin -> A (%lu ms)", loop_count, TEST_AB_MOVE_MS);
+            ESP_LOGI(TAG, "[Loop %lu] FORWARD: Origin -> A (%d pulses)",
+                     loop_count, TEST_AB_FWD_PULSES);
 
             motor_control(MOTOR_FORWARD, current_speed);
 
-            if (!test_ab_wait(TEST_AB_MOVE_MS))
+            if (!test_ab_wait_pulses(TEST_AB_FWD_PULSES, 30000, &actual, &ms))
             {
-                ESP_LOGW(TAG, "Interrupted during forward");
+                if (is_running)
+                    ESP_LOGW(TAG, "[Loop %lu] FORWARD TIMEOUT: target=%d actual=%lu %lu ms%s",
+                             loop_count, TEST_AB_FWD_PULSES,
+                             (unsigned long)actual, (unsigned long)ms,
+                             (actual == 0) ? " (霍尔无脉冲!)" : "");
+                else
+                    ESP_LOGW(TAG, "Interrupted during forward");
                 break;
             }
 
-            ESP_LOGI(TAG, "[Loop %lu] Reached A point", loop_count);
+            ESP_LOGI(TAG, "[Loop %lu] Reached A point: actual=%lu pulses, %lu ms",
+                     loop_count, (unsigned long)actual, (unsigned long)ms);
 
             if (!is_running)
                 break;
 
-            // ---------- A → 原点（后退 4s）----------
+            vTaskDelay(pdMS_TO_TICKS(200));
+
+            // ---------- A → 原点（后退 10 脉冲）----------
             test_ab_set_state(TEST_AB_BACKWARD);
-            ESP_LOGI(TAG, "[Loop %lu] BACKWARD: A -> Origin (%lu ms)", loop_count, TEST_AB_MOVE_MS);
+            ESP_LOGI(TAG, "[Loop %lu] BACKWARD: A -> Origin (%d pulses)",
+                     loop_count, TEST_AB_REV_PULSES);
 
             motor_control(MOTOR_BACKWARD, current_speed);
 
-            if (!test_ab_wait(TEST_AB_MOVE_MS))
+            if (!test_ab_wait_pulses(TEST_AB_REV_PULSES, 30000, &actual, &ms))
             {
-                ESP_LOGW(TAG, "Interrupted during backward");
+                if (is_running)
+                    ESP_LOGW(TAG, "[Loop %lu] BACKWARD TIMEOUT: target=%d actual=%lu %lu ms%s",
+                             loop_count, TEST_AB_REV_PULSES,
+                             (unsigned long)actual, (unsigned long)ms,
+                             (actual == 0) ? " (霍尔无脉冲!)" : "");
+                else
+                    ESP_LOGW(TAG, "Interrupted during backward");
                 break;
             }
 
-            ESP_LOGI(TAG, "[Loop %lu] Back to Origin", loop_count);
+            ESP_LOGI(TAG, "[Loop %lu] Back to Origin: actual=%lu pulses, %lu ms",
+                     loop_count, (unsigned long)actual, (unsigned long)ms);
+
+            vTaskDelay(pdMS_TO_TICKS(200));
         }
 
         // ============================================================
@@ -486,4 +555,197 @@ void test_hall_travel_stop(void)
 bool test_hall_travel_is_running(void)
 {
     return s_ht_running;
+}
+
+/*==============================================================================
+ * 霍尔往返循环测试（新增，不影响上方 TEST_AB / HALL_TRAVEL）
+ *
+ * 流程：前进 HALL_CYCLE_FWD_PULSES 个霍尔脉冲 → 停稳 →
+ *       后退 HALL_CYCLE_REV_PULSES 个霍尔脉冲 → 停稳 → 循环
+ * 起止：0x0306 data=1 启动，data=0 停止（0x0303 / 0x02FF 也会停止）
+ * 每段独立 30s 超时，超时停电机并打印 TIMEOUT
+ *============================================================================*/
+#undef TAG
+#define TAG "HALL_CYCLE"
+
+#define HALL_CYCLE_SPEED       SPEED_LOW
+#define HALL_CYCLE_POLL_MS     10
+#define HALL_CYCLE_TIMEOUT_MS  30000
+#define HALL_CYCLE_SETTLE_MS   300
+
+static volatile bool s_hc_running = false;
+static volatile uint32_t s_hc_loops = 0;
+static TaskHandle_t s_hc_task = NULL;
+
+/**
+ * @brief 按霍尔脉冲数走一段
+ * @return true=达到目标脉冲；false=被停止或超时（电机已停）
+ */
+static bool hall_cycle_move(bool forward, uint32_t target,
+                            uint32_t *out_actual, uint32_t *out_ms)
+{
+    int32_t start_count = sensor_get_count();
+    TickType_t t0 = xTaskGetTickCount();
+    int32_t moved = 0;
+    uint32_t elapsed_ms = 0;
+
+    motor_control(forward ? MOTOR_FORWARD : MOTOR_BACKWARD, HALL_CYCLE_SPEED);
+
+    while (1)
+    {
+        if (!s_hc_running)
+        {
+            motor_stop();
+            *out_actual = (uint32_t)((moved < 0) ? -moved : moved);
+            *out_ms = (uint32_t)(xTaskGetTickCount() - t0) * portTICK_PERIOD_MS;
+            return false;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(HALL_CYCLE_POLL_MS));
+
+        moved = sensor_get_count() - start_count;
+        if (moved < 0)
+            moved = -moved;
+        elapsed_ms = (uint32_t)(xTaskGetTickCount() - t0) * portTICK_PERIOD_MS;
+
+        if ((uint32_t)moved >= target)
+        {
+            motor_stop();
+            *out_actual = (uint32_t)moved;
+            *out_ms = elapsed_ms;
+            return true;
+        }
+
+        if (elapsed_ms >= HALL_CYCLE_TIMEOUT_MS)
+        {
+            motor_stop();
+            *out_actual = (uint32_t)moved;
+            *out_ms = elapsed_ms;
+            return false;
+        }
+    }
+}
+
+static void hall_cycle_task(void *arg)
+{
+    (void)arg;
+
+    while (1)
+    {
+        if (!s_hc_running)
+        {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
+
+        s_hc_loops = 0;
+        ESP_LOGI(TAG, ">>> HALL_CYCLE running: FWD %d -> REV %d pulses @ speed %d <<<",
+                 HALL_CYCLE_FWD_PULSES, HALL_CYCLE_REV_PULSES, HALL_CYCLE_SPEED);
+
+        while (s_hc_running)
+        {
+            s_hc_loops++;
+            uint32_t actual = 0;
+            uint32_t ms = 0;
+
+            /* ---- 前进段 ---- */
+            ESP_LOGI(TAG, "[Loop %lu] FWD target=%d",
+                     (unsigned long)s_hc_loops, HALL_CYCLE_FWD_PULSES);
+            if (!hall_cycle_move(true, HALL_CYCLE_FWD_PULSES, &actual, &ms))
+            {
+                if (!s_hc_running)
+                {
+                    ESP_LOGW(TAG, "[Loop %lu] stopped during FWD (actual=%lu)",
+                             (unsigned long)s_hc_loops, (unsigned long)actual);
+                }
+                else
+                {
+                    ESP_LOGW(TAG, "[Loop %lu] FWD TIMEOUT: target=%d actual=%lu %lu ms%s",
+                             (unsigned long)s_hc_loops, HALL_CYCLE_FWD_PULSES,
+                             (unsigned long)actual, (unsigned long)ms,
+                             (actual == 0) ? " (霍尔无脉冲!)" : "");
+                }
+                break;
+            }
+            ESP_LOGI(TAG, "[Loop %lu] FWD DONE: target=%d actual=%lu %lu ms",
+                     (unsigned long)s_hc_loops, HALL_CYCLE_FWD_PULSES,
+                     (unsigned long)actual, (unsigned long)ms);
+
+            vTaskDelay(pdMS_TO_TICKS(HALL_CYCLE_SETTLE_MS));
+            if (!s_hc_running)
+                break;
+
+            /* ---- 后退段 ---- */
+            ESP_LOGI(TAG, "[Loop %lu] REV target=%d",
+                     (unsigned long)s_hc_loops, HALL_CYCLE_REV_PULSES);
+            if (!hall_cycle_move(false, HALL_CYCLE_REV_PULSES, &actual, &ms))
+            {
+                if (!s_hc_running)
+                {
+                    ESP_LOGW(TAG, "[Loop %lu] stopped during REV (actual=%lu)",
+                             (unsigned long)s_hc_loops, (unsigned long)actual);
+                }
+                else
+                {
+                    ESP_LOGW(TAG, "[Loop %lu] REV TIMEOUT: target=%d actual=%lu %lu ms%s",
+                             (unsigned long)s_hc_loops, HALL_CYCLE_REV_PULSES,
+                             (unsigned long)actual, (unsigned long)ms,
+                             (actual == 0) ? " (霍尔无脉冲!)" : "");
+                }
+                break;
+            }
+            ESP_LOGI(TAG, "[Loop %lu] REV DONE: target=%d actual=%lu %lu ms",
+                     (unsigned long)s_hc_loops, HALL_CYCLE_REV_PULSES,
+                     (unsigned long)actual, (unsigned long)ms);
+
+            vTaskDelay(pdMS_TO_TICKS(HALL_CYCLE_SETTLE_MS));
+        }
+
+        motor_stop();
+        ESP_LOGI(TAG, ">>> HALL_CYCLE stopped, loops=%lu <<<", (unsigned long)s_hc_loops);
+    }
+}
+
+int test_hall_cycle_start(void)
+{
+    if (s_hc_running)
+    {
+        ESP_LOGW(TAG, "busy, stop it first");
+        return -1;
+    }
+
+    s_hc_running = true;
+
+    if (s_hc_task == NULL)
+    {
+        if (xTaskCreate(hall_cycle_task, "hall_cycle", 3072, NULL, 3, &s_hc_task) != pdPASS)
+        {
+            ESP_LOGE(TAG, "create task failed");
+            s_hc_running = false;
+            return -1;
+        }
+    }
+    else
+    {
+        xTaskNotifyGive(s_hc_task);
+    }
+
+    ESP_LOGI(TAG, "start: FWD %d -> REV %d pulses, loop until stop",
+             HALL_CYCLE_FWD_PULSES, HALL_CYCLE_REV_PULSES);
+    return 0;
+}
+
+void test_hall_cycle_stop(void)
+{
+    if (s_hc_running)
+    {
+        s_hc_running = false;
+        motor_stop();
+        ESP_LOGW(TAG, "stopped by command");
+    }
+}
+
+bool test_hall_cycle_is_running(void)
+{
+    return s_hc_running;
 }

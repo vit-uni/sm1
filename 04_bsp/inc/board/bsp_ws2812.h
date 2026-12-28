@@ -10,7 +10,10 @@ extern "C"
 #endif
 
 /* ========== 用户配置 ========== */
-#define WS2812_GPIO GPIO_NUM_17
+// 新 
+#define WS2812_GPIO GPIO_NUM_39
+// 旧
+// #define WS2812_GPIO GPIO_NUM_17
 #define WS2812_LED_NUM 6 // 你接了 6 颗灯
 
     /* ========== 产品状态枚举 ========== */
